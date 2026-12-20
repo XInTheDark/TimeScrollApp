@@ -71,5 +71,20 @@ struct DemoScheduleTests {
     #expect(result.count == 3)
     #expect(result[1].timeMs - result[0].timeMs == Int64(45_000))
   }
+
+  @Test func summaryYesterdaySkipsWeekends() {
+    // Sunday Dec 20 and Monday Dec 21 should both resolve to Friday Dec 18.
+    let expectedFrom = Int64(date(2026, 12, 18, 0).timeIntervalSince1970 * 1000)
+    let expectedTo = Int64(date(2026, 12, 19, 0).timeIntervalSince1970 * 1000)
+    for now in [date(2026, 12, 19, 12), date(2026, 12, 20, 12), date(2026, 12, 21, 12)] {
+      let range = DemoSchedule.summaryRange(named: "yesterday", now: now, calendar: calendar)
+      #expect(range?.fromMs == expectedFrom)
+      #expect(range?.toMs == expectedTo)
+    }
+    // Wednesday Dec 16 should resolve to Tuesday Dec 15.
+    let tuesday = DemoSchedule.summaryRange(named: "yesterday", now: date(2026, 12, 16, 12), calendar: calendar)
+    #expect(tuesday?.fromMs == Int64(date(2026, 12, 15, 0).timeIntervalSince1970 * 1000))
+    #expect(tuesday?.toMs == Int64(date(2026, 12, 16, 0).timeIntervalSince1970 * 1000))
+  }
 }
 #endif

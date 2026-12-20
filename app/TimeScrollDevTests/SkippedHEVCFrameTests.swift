@@ -3,7 +3,7 @@ import Testing
 
 struct SkippedHEVCFrameTests {
   private func makeOutput() -> FrameOutput {
-    FrameOutput(onSnapshot: { _ in }, hevcStore: HEVCVideoStore(namespace: "skipped-hevc-tests"), displayBounds: .zero)
+    FrameOutput(onSnapshot: { _, _ in }, hevcStore: HEVCVideoStore(namespace: "skipped-hevc-tests"), displayBounds: .zero)
   }
 
   @Test func nothingToFlushBeforeAnySnapshot() {

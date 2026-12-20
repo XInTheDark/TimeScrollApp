@@ -24,6 +24,11 @@ struct EmbeddingServiceTests {
 
     @Test func reload_settings_applies_provider_and_model() async throws {
         let defaults = UserDefaults.standard
+        let saved = PreferenceSnapshot(keys: ["settings.embeddingProvider", "settings.embeddingModel"])
+        defer {
+            saved.restore()
+            EmbeddingService.shared.reloadFromSettings()
+        }
         defaults.set("ollama", forKey: "settings.embeddingProvider")
         defaults.set("test-model:1", forKey: "settings.embeddingModel")
         EmbeddingService.shared.reloadFromSettings()
@@ -76,6 +81,11 @@ struct EmbeddingServiceTests {
 
     @Test func ollama_provider_persists_dims_between_sessions() throws {
         let defaults = UserDefaults.standard
+        let saved = PreferenceSnapshot(keys: ["embedding.ollamaDims"])
+        defer {
+            saved.restore()
+            OllamaEmbeddingProvider.clearCachedDimsForTesting(preserveDefaults: true)
+        }
         OllamaEmbeddingProvider.clearCachedDimsForTesting()
         defaults.removeObject(forKey: "embedding.ollamaDims")
 

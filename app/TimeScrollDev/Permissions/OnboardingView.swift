@@ -30,10 +30,7 @@ struct OnboardingView: View {
     @State private var timeWarpEnabled = true
 
     // Step 5: Permissions
-    @State private var hasScreenRecording = Permissions.isScreenRecordingGranted()
-    @State private var hasAccessibility = Permissions.isAccessibilityGranted()
-    @State private var hasMicrophone = Permissions.isMicrophoneGranted()
-    @State private var isRequesting = false
+    @StateObject private var permissions = OnboardingPermissionMonitor()
 
     @State private var wentThroughFullFlow = false
     @State private var modelAvailabilityRevision = 0
@@ -74,7 +71,7 @@ struct OnboardingView: View {
             footer
         }
         .padding(24)
-        .frame(width: 620, height: 520)
+        .frame(width: 620, height: 540)
         .animation(.easeInOut, value: currentStep)
         .sheet(isPresented: $showVaultPassphrase) {
             VaultPassphraseSheet(onCancel: {
@@ -92,11 +89,12 @@ struct OnboardingView: View {
             captureScreen = settings.captureScreenEnabled
             captureMicrophone = settings.captureMicrophoneEnabled
             captureSystemAudio = settings.captureSystemAudioEnabled
-            enableVault = settings.vaultEnabled
+            let resuming = OnboardingResume.isPending()
+            enableVault = settings.vaultEnabled || (resuming && OnboardingResume.pendingVaultEnable())
             includeDefaultExclusions = !settings.defaultExclusionsDeclined
             aiModeEnabled = settings.aiModeOn
             timeWarpEnabled = TimeWarpSettings.isEnabled()
-            refreshPermissionState()
+            permissions.refresh()
 
             let existingSelection = CaptureModeSelection(settings: settings)
             let hasRequiredPermissions = Permissions.hasRequiredCapturePermissions(
@@ -104,7 +102,10 @@ struct OnboardingView: View {
                 textProcessingMode: settings.textProcessingMode
             )
 
-            if settings.onboardingCompleted && !hasRequiredPermissions {
+            if resuming {
+                currentStep = totalSteps - 1
+                wentThroughFullFlow = true
+            } else if settings.onboardingCompleted && !hasRequiredPermissions {
                 currentStep = totalSteps - 1
                 wentThroughFullFlow = false
             } else {
@@ -384,35 +385,22 @@ struct OnboardingView: View {
         }
     }
 
-    private var permissionsStep: some View {
-        VStack(spacing: 16) {
-            if captureSelection.requiresScreenRecordingPermission {
-                screenRecordingCard
-            }
-
-            if captureSelection.requiresMicrophonePermission {
-                microphoneCard
-            }
-
-            if useDirectMode || timeWarpEnabled || hasAccessibility {
-                accessibilityCard
-            }
-
-            if !allShownPermissionsGranted {
-                Label("If TimeScroll already shows as enabled in System Settings but is still not granted here, remove it from the list with the minus (−) button, then add it again.",
-                      systemImage: "info.circle")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
+    private var permissionRequirements: OnboardingPermissionRequirements {
+        OnboardingPermissionRequirements(
+            selection: captureSelection,
+            directMode: useDirectMode,
+            timeWarpEnabled: timeWarpEnabled,
+            accessibilityGranted: permissions.status.accessibility
+        )
     }
 
-    private var allShownPermissionsGranted: Bool {
-        if captureSelection.requiresScreenRecordingPermission && !hasScreenRecording { return false }
-        if captureSelection.requiresMicrophonePermission && !hasMicrophone { return false }
-        if useDirectMode && !hasAccessibility { return false }
-        return true
+    private var permissionsStep: some View {
+        OnboardingPermissionsStep(
+            requirements: permissionRequirements,
+            status: permissions.status,
+            capturesOnlySystemAudio: captureSelection.capturesSystemAudio && !captureSelection.capturesScreen,
+            monitor: permissions
+        )
     }
 
     private var footer: some View {
@@ -433,6 +421,13 @@ struct OnboardingView: View {
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canContinue)
+            } else if permissionsMissing {
+                Button("I've Granted Permissions") {
+                    relaunchToPickUpPermissions()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .help("Restarts TimeScroll so it detects the new permissions.")
             } else {
                 Button("Start TimeScroll") {
                     startCaptureAndClose()
@@ -454,151 +449,41 @@ struct OnboardingView: View {
         return true
     }
 
+    private var permissionsMissing: Bool {
+        permissionRequirements.missingRequired(in: permissions.status)
+    }
+
     private var canProceed: Bool {
-        guard captureSelection.hasAnyCaptureEnabled else { return false }
-        if captureSelection.requiresScreenRecordingPermission && !hasScreenRecording { return false }
-        if captureSelection.requiresMicrophonePermission && !hasMicrophone { return false }
-        if useDirectMode && !hasAccessibility { return false }
-        return true
+        captureSelection.hasAnyCaptureEnabled && !permissionsMissing
     }
 
-    private var screenRecordingCard: some View {
-        permissionCard(
-            title: "Screen Recording",
-            description: captureSelection.capturesSystemAudio && !captureSelection.capturesScreen
-                ? "Required for system-audio capture."
-                : "Allows TimeScroll to capture screenshots and any system-audio streams you enabled.",
-            ok: hasScreenRecording,
-            grantedText: "Granted",
-            primaryLabel: "Grant Screen Recording",
-            primarySystemImage: "hand.raised",
-            secondaryLabel: "Open System Settings",
-            secondarySystemImage: "gear",
-            primaryAction: requestScreenRecording,
-            secondaryAction: { _ = Permissions.open(.screenRecording) }
+    /// Screen Recording grants only reach a newly launched process, so save the choices made so far
+    /// and reopen on this step.
+    private func relaunchToPickUpPermissions() {
+        if wentThroughFullFlow {
+            saveChoices()
+            OnboardingResume.markForRelaunch(enableVault: enableVault)
+        }
+        AppRelauncher.relaunch()
+    }
+
+    private func saveChoices() {
+        settings.textProcessingMode = useDirectMode ? .accessibility : .ocr
+        settings.audioFeatureEnabled = enableAudioFeature
+        settings.captureScreenEnabled = captureScreen
+        settings.captureAudioEnabled = enableAudioFeature && (captureMicrophone || captureSystemAudio)
+        settings.captureMicrophoneEnabled = captureMicrophone
+        settings.captureSystemAudioEnabled = captureSystemAudio
+        settings.blacklistBundleIds = DefaultExcludedApps.applyingOnboardingChoice(
+            list: settings.blacklistBundleIds,
+            includeDefaults: includeDefaultExclusions,
+            wasIncludingDefaults: !settings.defaultExclusionsDeclined,
+            added: addedExclusions
         )
-    }
-
-    private var microphoneCard: some View {
-        permissionCard(
-            title: "Microphone",
-            description: "Required to capture microphone audio segments.",
-            ok: hasMicrophone,
-            grantedText: "Granted",
-            primaryLabel: "Grant Microphone",
-            primarySystemImage: "mic",
-            secondaryLabel: "Open System Settings",
-            secondarySystemImage: "gear",
-            primaryAction: requestMicrophone,
-            secondaryAction: { _ = Permissions.open(.microphone) }
-        )
-    }
-
-    private var accessibilityCard: some View {
-        permissionCard(
-            title: "Accessibility",
-            description: "Required for Direct mode to read text with low energy.",
-            ok: hasAccessibility,
-            grantedText: "Granted",
-            primaryLabel: "Grant Accessibility",
-            primarySystemImage: "hand.tap",
-            secondaryLabel: "Open System Settings",
-            secondarySystemImage: "gear",
-            primaryAction: requestAccessibility,
-            secondaryAction: { _ = Permissions.open(.accessibility) }
-        )
-    }
-
-    private func permissionCard(title: String,
-                                description: String,
-                                ok: Bool,
-                                grantedText: String,
-                                primaryLabel: String,
-                                primarySystemImage: String,
-                                secondaryLabel: String,
-                                secondarySystemImage: String,
-                                primaryAction: @escaping () -> Void,
-                                secondaryAction: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                StatusDot(ok: ok)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.headline)
-                    Text(description)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            HStack(spacing: 8) {
-                if ok {
-                    Label(grantedText, systemImage: "checkmark")
-                        .foregroundStyle(.green)
-                } else {
-                    Button(action: primaryAction) {
-                        Label(primaryLabel, systemImage: primarySystemImage)
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button(action: secondaryAction) {
-                        Label(secondaryLabel, systemImage: secondarySystemImage)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                Spacer()
-            }
-        }
-        .padding(16)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-    }
-
-    private func requestScreenRecording() {
-        guard !isRequesting else { return }
-        if Permissions.isScreenRecordingGranted() {
-            hasScreenRecording = true
-            return
-        }
-        isRequesting = true
-        Task {
-            hasScreenRecording = await Permissions.requestScreenRecording()
-            isRequesting = false
-        }
-    }
-
-    private func requestMicrophone() {
-        guard !isRequesting else { return }
-        if Permissions.isMicrophoneGranted() {
-            hasMicrophone = true
-            return
-        }
-        isRequesting = true
-        Task {
-            hasMicrophone = await Permissions.requestMicrophone()
-            isRequesting = false
-        }
-    }
-
-    private func requestAccessibility() {
-        if Permissions.isAccessibilityGranted() {
-            hasAccessibility = true
-            return
-        }
-        Permissions.requestAccessibility()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            refreshPermissionState()
-        }
-    }
-
-    private func refreshPermissionState() {
-        hasScreenRecording = Permissions.isScreenRecordingGranted()
-        hasAccessibility = Permissions.isAccessibilityGranted()
-        hasMicrophone = Permissions.isMicrophoneGranted()
+        settings.defaultExclusionsDeclined = !includeDefaultExclusions
+        addedExclusions = []
+        settings.aiModeOn = aiModeEnabled
+        TimeWarpOnboardingCard.apply(timeWarpEnabled)
     }
 
     private func startCaptureAndClose(vaultPassphrase: String? = nil) {
@@ -607,22 +492,9 @@ struct OnboardingView: View {
             showVaultPassphrase = true
             return
         }
+        OnboardingResume.clear()
         if wentThroughFullFlow {
-            settings.textProcessingMode = useDirectMode ? .accessibility : .ocr
-            settings.audioFeatureEnabled = enableAudioFeature
-            settings.captureScreenEnabled = captureScreen
-            settings.captureAudioEnabled = enableAudioFeature && (captureMicrophone || captureSystemAudio)
-            settings.captureMicrophoneEnabled = captureMicrophone
-            settings.captureSystemAudioEnabled = captureSystemAudio
-            settings.blacklistBundleIds = DefaultExcludedApps.applyingOnboardingChoice(
-                list: settings.blacklistBundleIds,
-                includeDefaults: includeDefaultExclusions,
-                wasIncludingDefaults: !settings.defaultExclusionsDeclined,
-                added: addedExclusions
-            )
-            settings.defaultExclusionsDeclined = !includeDefaultExclusions
-            settings.aiModeOn = aiModeEnabled
-            TimeWarpOnboardingCard.apply(timeWarpEnabled)
+            saveChoices()
             settings.onboardingCompleted = true
             UserDefaults.standard.set(true, forKey: AppDelegate.summarySetupShownKey)
         }
@@ -679,18 +551,6 @@ private struct OptionCard: View {
                 .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 2)
         )
         .contentShape(Rectangle())
-    }
-}
-
-private struct StatusDot: View {
-    let ok: Bool
-
-    var body: some View {
-        Circle()
-            .fill(ok ? Color.green : Color.orange)
-            .frame(width: 12, height: 12)
-            .overlay(Circle().strokeBorder(Color.black.opacity(0.05), lineWidth: 0.5))
-            .accessibilityLabel(ok ? "Granted" : "Not Granted")
     }
 }
 

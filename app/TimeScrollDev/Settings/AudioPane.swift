@@ -34,9 +34,9 @@ struct AudioPane: View {
         SettingsPaneScrollView {
             SettingsSectionCard(
                 title: "Audio Capture",
-                subtitle: "Keep raw recordings and Whisper transcripts in the same timeline and search flow."
+                subtitle: "Recordings and their transcripts appear in the timeline and in search."
             ) {
-                Toggle("Enable optional audio recording", isOn: restartingBinding($settings.audioFeatureEnabled))
+                Toggle("Record audio", isOn: restartingBinding($settings.audioFeatureEnabled))
 
                 if settings.audioFeatureEnabled {
                     Divider()
@@ -68,10 +68,6 @@ struct AudioPane: View {
                         Label("Download the selected Whisper model before audio capture can start.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange)
                     }
-                } else {
-                    Text("When audio is off, TimeScroll keeps its current screen-only capture behavior.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
                 }
             }
 

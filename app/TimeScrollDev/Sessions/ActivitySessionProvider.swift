@@ -28,10 +28,22 @@ final class ActivitySessionProvider: @unchecked Sendable {
   func sessions(fromMs: Int64, toMs: Int64, sensitivity: SessionSensitivity,
                 completion: @escaping ([ActivitySession]?) -> Void) {
     queue.async { [self] in
-      let days = SessionDayPlanner.days(from: fromMs, to: toMs, calendar: .current)
-      let result = sessions(for: days, sensitivity: sensitivity)?.filter { $0.endMs >= fromMs && $0.startMs <= toMs }
+      let result = sessions(overlappingFromMs: fromMs, toMs: toMs, sensitivity: sensitivity)
       DispatchQueue.main.async { completion(result) }
     }
+  }
+
+  /// Sessions overlapping `[fromMs, toMs]`, oldest first; nil when the database is unavailable.
+  /// Blocks, and computes days never computed before; call off the main thread.
+  func sessionsBlocking(fromMs: Int64, toMs: Int64, sensitivity: SessionSensitivity) -> [ActivitySession]? {
+    if DispatchQueue.getSpecific(key: queueKey) == true { return sessions(overlappingFromMs: fromMs, toMs: toMs, sensitivity: sensitivity) }
+    return queue.sync { sessions(overlappingFromMs: fromMs, toMs: toMs, sensitivity: sensitivity) }
+  }
+
+  // On `queue`.
+  private func sessions(overlappingFromMs fromMs: Int64, toMs: Int64, sensitivity: SessionSensitivity) -> [ActivitySession]? {
+    let days = SessionDayPlanner.days(from: fromMs, to: toMs, calendar: .current)
+    return sessions(for: days, sensitivity: sensitivity)?.filter { $0.endMs >= fromMs && $0.startMs <= toMs }
   }
 
   /// Sessions of every day containing one of `times`, oldest first. Blocks; call off the main thread.

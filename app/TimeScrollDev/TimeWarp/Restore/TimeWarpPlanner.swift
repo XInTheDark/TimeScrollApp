@@ -19,7 +19,7 @@ enum TimeWarpPlanner {
       max(0, min(record.endMs, toMs) - max(record.startMs, fromMs))
     }
 
-    var front: [TimeWarpItem: Accumulator] = [:]
+    var front: [Key: Accumulator] = [:]
     var notes: [TimeWarpPointNote] = []
     let openRecords = records.filter { $0.source == .open && $0.startMs < toMs && $0.endMs >= fromMs }
 
@@ -28,11 +28,10 @@ enum TimeWarpPlanner {
       case .front:
         let spent = overlap(record)
         guard spent > 0 else { continue }
-        let item = TimeWarpItem(kind: record.kind, value: record.value, title: record.title)
         let score = momentMs.map {
           TimeWarpRecency.weightedMs(startMs: max(record.startMs, fromMs), endMs: min(record.endMs, toMs), momentMs: $0)
         } ?? 0
-        front[item, default: Accumulator()].add(record, spentMs: spent, gapMs: visitGapMs, momentScore: score)
+        front[Key(record), default: Accumulator()].add(record, spentMs: spent, gapMs: visitGapMs, momentScore: score)
       case .event:
         guard record.kind == .warpPoint, record.startMs >= fromMs, record.startMs < toMs else { continue }
         notes.append(TimeWarpPointNote(timeMs: record.startMs, note: record.value, appBundleId: record.appBundleId))
@@ -41,24 +40,24 @@ enum TimeWarpPlanner {
       }
     }
 
-    var items: [TimeWarpItem: TimeWarpPlanItem] = [:]
-    for (item, accumulated) in front {
-      items[item] = accumulated.planItem(for: item)
+    var items: [Key: TimeWarpPlanItem] = [:]
+    for (key, accumulated) in front {
+      items[key] = accumulated.planItem(for: key.item)
     }
     if let momentMs {
-      for item in frontAtMoment(records: records, fromMs: fromMs, toMs: toMs, momentMs: momentMs) {
-        items[item]?.wasFrontAtMoment = true
+      for key in frontAtMoment(records: records, fromMs: fromMs, toMs: toMs, momentMs: momentMs) {
+        items[key]?.wasFrontAtMoment = true
       }
     }
 
     if scope == .everythingOpen, let latest = openRecords.map(\.endMs).max() {
       let anchor = min(toMs, latest)
       for record in openRecords where record.startMs <= anchor && record.endMs >= anchor {
-        let item = TimeWarpItem(kind: record.kind, value: record.value, title: record.title)
-        if let existing = items[item] {
-          items[item] = existing.markedOpen()
+        let key = Key(record)
+        if let existing = items[key] {
+          items[key] = existing.markedOpen()
         } else {
-          items[item] = TimeWarpPlanItem(kind: record.kind, value: record.value, title: record.title,
+          items[key] = TimeWarpPlanItem(kind: record.kind, value: record.value, title: record.title,
                                          appBundleId: record.appBundleId, frontMs: 0, visits: 0,
                                          lastSeenMs: min(record.endMs, toMs), wasOpenAtEnd: true)
         }
@@ -86,12 +85,22 @@ enum TimeWarpPlanner {
   }
 
   /// What was in front at the moment, or last before it when nothing was (idle or not recording).
-  private static func frontAtMoment(records: [TimeWarpSpanRecord], fromMs: Int64, toMs: Int64, momentMs: Int64) -> Set<TimeWarpItem> {
+  private static func frontAtMoment(records: [TimeWarpSpanRecord], fromMs: Int64, toMs: Int64, momentMs: Int64) -> Set<Key> {
     let front = records.filter { $0.source == .front && $0.startMs < min(toMs, momentMs + 1) && $0.endMs > fromMs }
     guard let latest = front.map(\.endMs).max() else { return [] }
     let anchor = min(momentMs, latest)
-    return Set(front.filter { $0.startMs <= anchor && $0.endMs >= anchor }
-      .map { TimeWarpItem(kind: $0.kind, value: $0.value, title: $0.title) })
+    return Set(front.filter { $0.startMs <= anchor && $0.endMs >= anchor }.map(Key.init))
+  }
+
+  /// What counts as one entry. Windows with the same title in two apps are different places.
+  private struct Key: Hashable {
+    let item: TimeWarpItem
+    let windowApp: String?
+
+    init(_ record: TimeWarpSpanRecord) {
+      item = TimeWarpItem(kind: record.kind, value: record.value, title: record.title)
+      windowApp = record.kind == .window ? record.appBundleId : nil
+    }
   }
 
   private struct Accumulator {

@@ -12,6 +12,8 @@ enum TimeWarpOpenSafety {
     case file(URL, app: URL?)
     case folder(URL)
     case app(URL)
+    /// A titled window: its app is brought forward, with that window if it is still open.
+    case window(app: URL, bundleId: String, title: String)
     case missing
     case refused
   }
@@ -25,6 +27,9 @@ enum TimeWarpOpenSafety {
       return .web(url)
     case .app:
       return appURL(item.value).map(Verdict.app) ?? .missing
+    case .window:
+      guard let bundleId = item.appBundleId, let app = appURL(bundleId) else { return .missing }
+      return .window(app: app, bundleId: bundleId, title: item.value)
     case .warpPoint:
       return .refused
     case .document, .folder:

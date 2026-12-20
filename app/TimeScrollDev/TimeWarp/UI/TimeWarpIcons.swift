@@ -14,9 +14,10 @@ enum TimeWarpIcons {
     case .document, .folder:
       if FileManager.default.fileExists(atPath: item.value) { return workspace.icon(forFile: item.value) }
       return symbol(item.kind == .folder ? "folder" : "doc")
-    case .app:
-      if let app = workspace.urlForApplication(withBundleIdentifier: item.value) { return workspace.icon(forFile: app.path) }
-      return symbol("app")
+    case .app, .window:
+      let bundleId = item.kind == .app ? item.value : item.appBundleId
+      if let app = bundleId.flatMap(workspace.urlForApplication(withBundleIdentifier:)) { return workspace.icon(forFile: app.path) }
+      return symbol(item.kind == .app ? "app" : "macwindow")
     case .warpPoint:
       return symbol("mappin")
     }

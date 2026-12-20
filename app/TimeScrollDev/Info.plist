@@ -2,6 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.muzhen.TimeScroll.link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>timescroll</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Time Warp lists the tabs and windows you have open so you can reopen them later.</string>
 	<key>SUEnableInstallerLauncherService</key>

@@ -25,6 +25,12 @@ extension DB {
     }
   }
 
+  /// The pages, files and windows in front at some time in `[fromMs, toMs)`, for answering many
+  /// moments of one stretch from a single read.
+  func timeWarpFrontItems(fromMs: Int64, toMs: Int64) throws -> [TimeWarpSpanRecord] {
+    try onReadQueueSync { db in Self.timeWarpSpans(fromMs: fromMs, toMs: toMs, db: db, frontItemsOnly: true) }
+  }
+
   /// How many different pages, files, folders, apps and notes a range delete would remove; for the
   /// delete confirmation. Distinct, like the items Time Warp lists, so app switches count once per app.
   static func countTimeWarpSpans(fromMs: Int64, toMs: Int64, appBundleIds: [String] = [], db: OpaquePointer) -> Int {
@@ -59,7 +65,8 @@ extension DB {
   /// Spans overlapping `[fromMs, toMs)`. A span still in progress is stored ending where it
   /// started, so it counts as running until `nowMs` (at most the span limit).
   static func timeWarpSpans(fromMs: Int64, toMs: Int64, db: OpaquePointer,
-                            nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> [TimeWarpSpanRecord] {
+                            nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+                            frontItemsOnly: Bool = false) -> [TimeWarpSpanRecord] {
     var stmt: OpaquePointer?
     defer { sqlite3_finalize(stmt) }
     let sql = """
@@ -69,6 +76,7 @@ extension DB {
     LEFT JOIN ts_tw_value t ON t.id = s.title_id
     LEFT JOIN ts_tw_value a ON a.id = s.app_id
     WHERE s.start_ms >= ? AND s.start_ms < ? AND (s.end_ms >= ? OR s.is_open = 1)
+    \(frontItemsOnly ? "AND s.source = 'front' AND s.kind != 'app'" : "")
     ORDER BY s.start_ms
     LIMIT \(timeWarpRangeRowLimit);
     """

@@ -25,7 +25,8 @@ final class FrameOutput: NSObject, SCStreamOutput {
     let workQueue = DispatchQueue(label: "TimeScroll.Capture.Work", qos: .utility)
     // Dedicated serial queue for OCR so it does not contend with encode path
     let ocrQueue = DispatchQueue(label: "TimeScroll.OCR", qos: .utility)
-    let onSnapshot: (URL) -> Void
+    /// Called after a snapshot is saved, with its file and capture time.
+    let onSnapshot: (URL, Int64) -> Void
     let encoder = ImageEncoder()
     let hasher = ImageHasher()
     let hevcStore: HEVCVideoStore
@@ -71,7 +72,7 @@ final class FrameOutput: NSObject, SCStreamOutput {
         case skippedWhileLocked
     }
 
-    init(onSnapshot: @escaping (URL) -> Void,
+    init(onSnapshot: @escaping (URL, Int64) -> Void,
          hevcStore: HEVCVideoStore,
          displayBounds: CGRect,
          isActiveDisplay: (() -> Bool)? = nil,
@@ -161,7 +162,7 @@ final class FrameOutput: NSObject, SCStreamOutput {
         let adaptive = (defaults.object(forKey: "settings.adaptiveSampling") != nil) ? defaults.bool(forKey: "settings.adaptiveSampling") : SettingsStore.defaultAdaptiveSampling
         let vaultOn = (defaults.object(forKey: "settings.vaultEnabled") != nil) ? defaults.bool(forKey: "settings.vaultEnabled") : false
         let allowWhileLocked = (defaults.object(forKey: "settings.captureWhileLocked") != nil) ? defaults.bool(forKey: "settings.captureWhileLocked") : true
-        let unlockedFlag = defaults.bool(forKey: "vault.isUnlocked")
+        let unlockedFlag = VaultKeys.shared.isUnlocked
 
         // When capture while locked is disabled, avoid hashing or encoding frames.
         // Keep lastHash unchanged so the current screen is captured after unlock.
@@ -263,7 +264,7 @@ final class FrameOutput: NSObject, SCStreamOutput {
                     }
 
                     // Notify UI before OCR to avoid races
-                    DispatchQueue.main.async { self.onSnapshot(url) }
+                    DispatchQueue.main.async { self.onSnapshot(url, tsMs) }
 
                     // Reset adaptive state after a real persist
                     self.lastHash = hashVal

@@ -19,25 +19,10 @@ final class VaultManager: ObservableObject {
     static let minimumPassphraseLength = 8
 
     private var inactivityTimer: Timer?
-    private var defaultsObserver: NSObjectProtocol?
     private var lockInProgress = false
 
     private init() {
         loadPrefs()
-        // Observe defaults changes to reflect queued count and unlocked state in UI.
-        // Use queue: nil so the posting thread never waits for the main queue: background
-        // writers (e.g. the DB queue) would otherwise deadlock against a main thread that is
-        // itself blocked on them.
-        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            guard let self = self else { return }
-            let d = UserDefaults.standard
-            let q = d.integer(forKey: "vault.queuedCount")
-            let u = d.bool(forKey: "vault.isUnlocked")
-            Task { @MainActor in
-                if q != self.queuedCount { self.queuedCount = max(0, q) }
-                if u != self.isUnlocked { self.isUnlocked = u }
-            }
-        }
     }
 
     func loadPrefs() {
@@ -47,10 +32,10 @@ final class VaultManager: ObservableObject {
         } else {
             isVaultEnabled = false
         }
-        // Always start locked on fresh launch for security; do not persist unlocked across restarts
-        isUnlocked = false
-        persistUnlocked(false)
-        queuedCount = d.integer(forKey: "vault.queuedCount")
+        // A launch always starts locked: the lock state is whether `VaultKeys` holds the secret.
+        isUnlocked = VaultKeys.shared.isUnlocked
+        Self.removeLegacyLockFlags()
+        queuedCount = max(0, d.integer(forKey: "vault.queuedCount"))
     }
 
     /// True when this storage folder holds a vault whose key is not in this Mac's keychain, so
@@ -133,7 +118,7 @@ final class VaultManager: ObservableObject {
         defer { if resumeCapture { Task { await AppState.shared.startCaptureIfNeeded() } } }
         // The vault still reads as unlocked during the conversion; an ingest tick then would
         // find the database closed and move valid queued captures to failed/.
-        IngestQueue.shared.stop()
+        await IngestQueue.shared.stopAsync()
         SQLCipherBridge.shared.close()
         do {
             try await Task.detached(priority: .userInitiated) {
@@ -150,7 +135,7 @@ final class VaultManager: ObservableObject {
             lastError = "Encryption could not be turned off, so the vault is still on. \(error.localizedDescription)"
             return
         }
-        performLock()
+        await performLock()
         persistVaultEnabled(false)
         await AppState.shared.resumeAudioAfterVaultUnlockIfNeeded()
     }
@@ -220,8 +205,7 @@ final class VaultManager: ObservableObject {
             fputs("[VaultManager] could not pin public key: \(error.localizedDescription)\n", stderr)
         }
         needsRecoveryPassphrase = false
-        isUnlocked = true
-        persistUnlocked(true)
+        publishLockState()
         // Finish a storage move whose path rewrite needed the vault key.
         StorageRootRewrite.applyPending()
         VaultFileMigration.schedule()
@@ -229,6 +213,7 @@ final class VaultManager: ObservableObject {
         // Notify usage tracker so it can retroactively create a pending session
         UsageTracker.shared.onVaultUnlocked()
         IngestQueue.shared.startIngestIfNeeded()
+        TimeWarpRecorder.shared.databaseBecameAvailable()
         scheduleInactivityTimer()
         await AppState.shared.resumeAudioAfterVaultUnlockIfNeeded()
     }
@@ -279,22 +264,25 @@ final class VaultManager: ObservableObject {
         lockInProgress = true
         await AppState.shared.pauseAudioForVaultLock()
         await AudioSegmentProcessor.shared.pauseForVaultLock()
-        performLock()
+        await performLock()
         lockInProgress = false
     }
 
-    func lockAfterCaptureStoppedForTermination() {
-        performLock()
+    func lockAfterCaptureStoppedForTermination() async {
+        await performLock()
     }
 
-    private func performLock() {
+    private func performLock() async {
         guard isUnlocked else { return }
-        isUnlocked = false
-        persistUnlocked(false)
-        ThumbnailCache.shared.clear()
-        IngestQueue.shared.stop()
-        SQLCipherBridge.shared.close()
+        // Ingest stops first: from here to the cleared key nothing suspends, so an unlock can't
+        // run in between and have its database closed under it.
+        await IngestQueue.shared.stopAsync()
+        guard isUnlocked else { return }
+        // Forgetting the secret is what locks the vault; every reader sees it from here.
         VaultKeys.shared.clearSecret()
+        publishLockState()
+        ThumbnailCache.shared.clear()
+        SQLCipherBridge.shared.close()
         EmbeddingANNIndexStore.shared.clearMemory()
         EmbeddingMatrixStore.shared.clearMemory()
         ActivitySessionProvider.shared.clearMemory()
@@ -308,20 +296,29 @@ final class VaultManager: ObservableObject {
         UserDefaults.standard.set(queuedCount, forKey: "vault.queuedCount")
     }
 
+    /// The count is saved only so the next launch can show it before the queue is read.
     func setQueuedCount(_ n: Int) {
-        queuedCount = max(0, n)
-        UserDefaults.standard.set(queuedCount, forKey: "vault.queuedCount")
+        let count = max(0, n)
+        guard count != queuedCount else { return }
+        queuedCount = count
+        UserDefaults.standard.set(count, forKey: "vault.queuedCount")
     }
 
-    private func persistUnlocked(_ v: Bool) {
-        StoragePaths.setShared(UUID().uuidString, forKey: "vault.mediaGeneration")
-        // Write to both standard and App Group so UI and helper processes agree
-        let std = UserDefaults.standard
-        std.set(v, forKey: "vault.isUnlocked")
-        std.synchronize()
-        StoragePaths.setShared(v, forKey: "vault.isUnlocked")
-        StoragePaths.synchronizeShared()
-        DistributedNotificationCenter.default().postNotificationName(VaultMediaAccess.didChange, object: nil, userInfo: nil, deliverImmediately: true)
+    /// Mirrors `VaultKeys` into the published flag the UI observes, and tells media caches to
+    /// drop what they decrypted. Call right after installing or clearing the secret.
+    private func publishLockState() {
+        isUnlocked = VaultKeys.shared.isUnlocked
+        NotificationCenter.default.post(name: VaultMediaAccess.didChange, object: nil)
+    }
+
+    /// Earlier versions kept the lock state in preferences. Nothing reads it now; remove it so
+    /// no stale "unlocked" value is left on disk.
+    private static func removeLegacyLockFlags() {
+        let standard = UserDefaults.standard
+        if standard.object(forKey: "vault.isUnlocked") != nil { standard.removeObject(forKey: "vault.isUnlocked") }
+        for key in ["vault.isUnlocked", "vault.mediaGeneration"] where StoragePaths.sharedObject(forKey: key) != nil {
+            StoragePaths.removeSharedObject(forKey: key)
+        }
     }
 
     /// Polls system idle time so the vault locks after the user stops using the Mac (keyboard,

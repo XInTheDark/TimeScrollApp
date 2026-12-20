@@ -5,6 +5,7 @@ import AppKit
 struct SecurityPane: View {
     @ObservedObject var settings: SettingsStore
     @ObservedObject var vault = VaultManager.shared
+    @ObservedObject var migration = VaultMigrationStatus.shared
     @State private var showVaultOnboarding: Bool = false
     @State private var showVaultPassphrase: Bool = false
     @State private var pendingEnableVault: Bool = false
@@ -45,7 +46,7 @@ struct SecurityPane: View {
                     .foregroundStyle(.secondary)
             }
             Section(header: Text("Auto-lock")) {
-                Toggle("Lock on sleep/wake", isOn: $settings.autoLockOnSleep)
+                Toggle("Lock when the Mac sleeps", isOn: $settings.autoLockOnSleep)
                 LabeledContent("After inactivity") {
                     SettingsNumberField(value: $settings.autoLockInactivityMinutes, formatter: Self.intFormatter, unit: "minutes")
                 }
@@ -53,19 +54,33 @@ struct SecurityPane: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            Section(header: Text("Controls")) {
-                HStack(spacing: 12) {
-                    Button("Unlock…") { Task { await vault.unlock(presentingWindow: NSApp.keyWindow) } }
-                        .disabled(!settings.vaultEnabled || vault.isUnlocked)
-                    Button("Lock") { Task { await vault.lock() } }
-                        .disabled(!settings.vaultEnabled || !vault.isUnlocked)
+            if settings.vaultEnabled {
+            Section(header: Text("Status")) {
+                LabeledContent(vault.isUnlocked ? "Unlocked" : "Locked") {
+                    if vault.isUnlocked {
+                        Button("Lock") { Task { await vault.lock() } }
+                    } else {
+                        Button("Unlock…") { Task { await vault.unlock(presentingWindow: NSApp.keyWindow) } }
+                    }
                 }
-                if settings.vaultEnabled && vault.needsRecoveryPassphrase && !vault.isUnlocked {
+                if vault.needsRecoveryPassphrase && !vault.isUnlocked {
                     VaultRecoveryField()
                 }
-                if settings.vaultEnabled && vault.queuedCount > 0 {
-                    Text("Queued: \(vault.queuedCount)").font(.footnote).foregroundColor(.secondary)
+                if vault.queuedCount > 0 {
+                    Text(VaultQueueText.waiting(vault.queuedCount)).font(.footnote).foregroundColor(.secondary)
                 }
+                if let message = VaultMigrationStatusText.message(remaining: migration.remaining,
+                                                                  isRunning: migration.isRunning,
+                                                                  isUnlocked: vault.isUnlocked) {
+                    VaultMigrationStatusRow(
+                        message: message,
+                        canRetry: VaultMigrationStatusText.canRetry(remaining: migration.remaining,
+                                                                    isRunning: migration.isRunning,
+                                                                    isUnlocked: vault.isUnlocked),
+                        onRetry: { VaultFileMigration.schedule() }
+                    )
+                }
+            }
             }
         }
         .formStyle(.grouped)
@@ -155,11 +170,11 @@ private struct VaultOnboardingSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow)
-                    Text("This feature is in beta. Data may be lost, and there is no guarantee it is 100% secure. Keep backups if this data matters to you.")
+                    Text("The encrypted vault is in beta. Keep a backup of anything you can’t afford to lose.")
                 }
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "cpu.fill").foregroundColor(.secondary)
-                    Text("Encryption will increase resource usage due to encryption/decryption during capture, thumbnailing, and viewing.")
+                    Text("Capturing and viewing use more CPU with encryption on.")
                 }
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "arrow.uturn.backward")
@@ -196,11 +211,7 @@ private struct VaultDisableConfirmSheet: View {
                 .font(.headline)
             VStack(alignment: .leading, spacing: 8) {
                 Label("New snapshots will be saved unencrypted.", systemImage: "doc")
-                Label("Existing encrypted snapshots will remain encrypted on disk and will no longer be viewable. You can re‑enable encryption later to access those encrypted snapshots.", systemImage: "lock")
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.yellow)
-                    Text("Data may be lost after disabling encryption. If the app breaks, please reset all data.")
-                }
+                Label("Snapshots that are already encrypted stay encrypted on disk and can’t be viewed until you turn encryption back on.", systemImage: "lock")
             }
             HStack {
                 Spacer()

@@ -32,11 +32,24 @@ enum MCPBridge {
         let app: String
         let ocrText: String
         let imageJPEG: Data?
+        var place: Place? = nil
+        /// A `timescroll://` link that opens the app at this moment.
+        var link: String? = nil
+    }
+
+    /// A page, file or window title, sent only when the user allows it.
+    struct Place: Codable {
+        var url: String? = nil
+        var file: String? = nil
+        var window: String? = nil
+        var title: String? = nil
+        var lastSeen: String? = nil
     }
 
     struct SearchResponse: Codable {
         let rows: [SearchRow]?
         let error: String?
+        var matches: [Place]? = nil
     }
 
     static func socketAddress() throws -> sockaddr_un {
@@ -62,22 +75,15 @@ enum MCPBridge {
     }
 
     static func writeMessage<T: Encodable>(_ value: T, to fd: Int32) throws {
-        var data = try JSONEncoder().encode(value)
-        data.append(UInt8(ascii: "\n"))
-        try data.withUnsafeBytes { raw in
-            var offset = 0
-            while offset < raw.count {
-                let written = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
-                if written < 0 {
-                    if errno == EINTR { continue }
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-                }
-                offset += written
-            }
-        }
+        try writeLine(try JSONEncoder().encode(value), to: fd)
     }
 
     static func readMessage<T: Decodable>(_ type: T.Type, from fd: Int32, maxBytes: Int = maxMessageBytes) throws -> T {
+        try JSONDecoder().decode(T.self, from: readLine(from: fd, maxBytes: maxBytes))
+    }
+
+    /// One message's bytes, without its newline.
+    static func readLine(from fd: Int32, maxBytes: Int = maxMessageBytes) throws -> Data {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
@@ -99,6 +105,22 @@ enum MCPBridge {
         guard !buffer.isEmpty else {
             throw NSError(domain: "TS.MCPBridge", code: 3, userInfo: [NSLocalizedDescriptionKey: "Connection closed."])
         }
-        return try JSONDecoder().decode(T.self, from: buffer)
+        return buffer
+    }
+
+    static func writeLine(_ data: Data, to fd: Int32) throws {
+        var data = data
+        data.append(UInt8(ascii: "\n"))
+        try data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+                offset += written
+            }
+        }
     }
 }

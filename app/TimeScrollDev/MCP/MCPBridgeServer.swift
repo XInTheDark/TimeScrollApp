@@ -1,13 +1,12 @@
 import Foundation
 
-/// App side of the MCP bridge: accepts connections from the MCP helper and answers searches
-/// using the app's own (already unlocked) database, so the helper never needs vault keys.
+/// App side of the MCP bridge: accepts connections from the MCP helper and answers its requests
+/// from the app's own (already unlocked) database, so the helper never needs vault keys.
 final class MCPBridgeServer {
     static let shared = MCPBridgeServer()
     private init() {}
 
-    private static let ocrCharacterLimit = 50_000
-    /// Searches can be heavy (AI ranking, image encoding); cap how many run at once so a burst of
+    /// Requests can be heavy (AI ranking, image encoding, a first activity summary); cap how many run at once so a burst of
     /// connections queues in the listen backlog instead of exhausting threads and memory.
     private static let maxConcurrentRequests = 4
     private let requestSlots = DispatchSemaphore(value: MCPBridgeServer.maxConcurrentRequests)
@@ -72,62 +71,22 @@ final class MCPBridgeServer {
         defer { close(fd) }
         MCPBridge.setTimeouts(fd, seconds: 30)
         guard MCPBridgePeerVerifier.isTrusted(fd) else {
-            try? MCPBridge.writeMessage(MCPBridge.SearchResponse(rows: nil, error: "Untrusted client."), to: fd)
+            try? MCPBridge.writeLine(MCPBridgeDispatcher.failure("Untrusted client.", kind: nil), to: fd)
             return
         }
-        let response: MCPBridge.SearchResponse
+        let reply: Data
         do {
-            let request = try MCPBridge.readMessage(MCPBridge.SearchRequest.self, from: fd, maxBytes: MCPBridge.maxRequestBytes)
-            response = search(request)
+            reply = Self.dispatcher.reply(to: try MCPBridge.readLine(from: fd, maxBytes: MCPBridge.maxRequestBytes))
         } catch {
-            response = MCPBridge.SearchResponse(rows: nil, error: error.localizedDescription)
+            reply = MCPBridgeDispatcher.failure(error.localizedDescription, kind: nil)
         }
-        try? MCPBridge.writeMessage(response, to: fd)
+        try? MCPBridge.writeLine(reply, to: fd)
     }
 
-    private func search(_ request: MCPBridge.SearchRequest) -> MCPBridge.SearchResponse {
-        guard UserDefaults.standard.bool(forKey: "settings.mcpEnabled") else {
-            return .init(rows: nil, error: "MCP tools are turned off. Enable them in TimeScroll ▸ Settings ▸ MCP.")
-        }
-        let args = SearchArgs(query: request.query,
-                              maxResults: request.maxResults,
-                              includeImages: request.includeImages,
-                              startMs: request.startMs,
-                              endMs: request.endMs,
-                              textOnly: request.textOnly,
-                              apps: request.apps,
-                              imageMaxPixel: request.imageMaxPixel)
-        let result = BlockingResult<[RowOut]>()
-        Task.detached(priority: .userInitiated) {
-            do {
-                result.set(.success(try await SearchFacade().run(args, ocrLimit: Self.ocrCharacterLimit)))
-            } catch {
-                result.set(.failure(error))
-            }
-        }
-        switch result.wait() {
-        case .success(let rows):
-            return .init(rows: rows.map { .init(time: $0.timeISO8601, app: $0.app, ocrText: $0.ocrText, imageJPEG: $0.imageJPEG) }, error: nil)
-        case .failure(let error):
-            let ns = error as NSError
-            let locked = ns.domain == "TimeScroll.Vault"
-            return .init(rows: nil, error: locked ? "The TimeScroll vault is locked. Unlock it in TimeScroll, then try again." : error.localizedDescription)
-        }
-    }
-}
-
-/// Hands an async result to a blocking caller on a background thread.
-private final class BlockingResult<Value>: @unchecked Sendable {
-    private let semaphore = DispatchSemaphore(value: 0)
-    private var value: Result<Value, Error>?
-
-    func set(_ value: Result<Value, Error>) {
-        self.value = value
-        semaphore.signal()
-    }
-
-    func wait() -> Result<Value, Error> {
-        semaphore.wait()
-        return value!
-    }
+    private static let dispatcher = MCPBridgeDispatcher(
+        isEnabled: { UserDefaults.standard.bool(forKey: "settings.mcpEnabled") },
+        isVaultLocked: { UserDefaults.standard.bool(forKey: "settings.vaultEnabled") && !VaultKeys.shared.isUnlocked },
+        search: MCPSearchHandler.reply(to:),
+        screenAt: MCPScreenAtHandler.liveReply(to:),
+        activity: MCPActivityHandler.liveReply(to:))
 }

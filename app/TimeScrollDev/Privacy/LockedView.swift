@@ -7,7 +7,7 @@ struct LockedView: View {
             Image(systemName: "lock.fill").font(.system(size: 48)).foregroundColor(.secondary)
             Text("Vault is locked").font(.title3).bold()
             if vault.queuedCount > 0 {
-                Text("Queued items will be stored after unlock.")
+                Text(VaultQueueText.addedAfterUnlock(vault.queuedCount))
                     .font(.footnote).foregroundColor(.secondary)
             }
             if vault.needsRecoveryPassphrase {

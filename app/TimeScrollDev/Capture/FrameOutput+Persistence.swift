@@ -39,7 +39,7 @@ extension FrameOutput {
         appBundleId: String?,
         appName: String?
     ) throws -> PersistOutcome {
-        let unlocked = UserDefaults.standard.bool(forKey: "vault.isUnlocked")
+        let unlocked = VaultKeys.shared.isUnlocked
         if vaultOn && !unlocked && !allowWhileLocked {
             return .skippedWhileLocked
         }
@@ -48,9 +48,8 @@ extension FrameOutput {
             let width = CVPixelBufferGetWidth(pixelBuffer)
             let height = CVPixelBufferGetHeight(pixelBuffer)
             if vaultOn && !unlocked {
-                hevcStore.append(pixelBuffer: pixelBuffer, timestampMs: tsMs, encrypt: true)
+                let targetURL = hevcStore.append(pixelBuffer: pixelBuffer, timestampMs: tsMs, encrypt: true)
                 needsHEVCFlushFrame = true
-                let targetURL = hevcStore.urlFor(timestampMs: tsMs, encrypt: true)
                 let bytes = (try? targetURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
                 let procRaw = UserDefaults.standard.string(forKey: "settings.textProcessingMode") ?? SettingsStore.defaultTextProcessingMode.rawValue
                 let proc = SettingsStore.TextProcessingMode(rawValue: procRaw) ?? SettingsStore.defaultTextProcessingMode
@@ -77,9 +76,8 @@ extension FrameOutput {
                 )
                 return .queuedWhileLocked
             } else {
-                hevcStore.append(pixelBuffer: pixelBuffer, timestampMs: tsMs, encrypt: vaultOn)
+                let url = hevcStore.append(pixelBuffer: pixelBuffer, timestampMs: tsMs, encrypt: vaultOn)
                 needsHEVCFlushFrame = true
-                let url = hevcStore.urlFor(timestampMs: tsMs, encrypt: vaultOn)
                 let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
                 let thumb = makePosterThumbIfPossible(pixelBuffer: pixelBuffer, tsMs: tsMs, maxEdge: maxEdge, quality: quality, encrypt: vaultOn)
                 return .saved(url: url, bytes: bytes, width: width, height: height, thumbPath: thumb)

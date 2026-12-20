@@ -10,7 +10,7 @@ final class DemoDirector {
 
   enum Scene: String {
     case seed, timeline, calendar, audio, searchText, searchAI, summary, appTime, export, timeWarp
-    case privacy, vault, general, mcp
+    case privacy, vault, security, general, mcp
   }
 
   private let scene = Scene(rawValue: DemoMode.sceneName)
@@ -24,6 +24,13 @@ final class DemoDirector {
     case .export: presentExport()
     case .privacy: present(pane: PrivacyPane(settings: SettingsStore.shared))
     case .vault: present(pane: LockedView(), size: NSSize(width: 860, height: 520))
+    case .security:
+      let settings = SettingsStore.shared
+      settings.vaultEnabled = true
+      settings.captureWhileLocked = true
+      settings.autoLockOnSleep = true
+      settings.autoLockInactivityMinutes = 15
+      present(pane: SecurityPane(settings: settings))
     case .general: present(pane: GeneralPane(settings: SettingsStore.shared))
     case .mcp:
       UserDefaults.standard.set(true, forKey: "settings.mcpEnabled")
@@ -62,15 +69,15 @@ final class DemoDirector {
     case .searchAI:
       SettingsStore.shared.aiModeOn = true
       search("that chart with sales by region")
-    case .summary: await selectAndSummarize(.yesterday, screen: "preview-sales", timeline: timeline, selection: selection)
-    case .appTime: await selectAndSummarize(.lastWeek, screen: "xcode-checkout", timeline: timeline, selection: selection)
+    case .summary: await selectAndSummarize("yesterday", screen: "preview-sales", timeline: timeline, selection: selection)
+    case .appTime: await selectAndSummarize("lastWeek", screen: "xcode-checkout", timeline: timeline, selection: selection)
     case .timeWarp:
       await presentTimeWarp(timeline)
       return
     case .calendar:
       zoomIn(timeline)
       show(screen: "xcode-checkout", in: nil, timeline: timeline)
-      timeline.dayCalendar.present(showing: Calendar.current.date(byAdding: .day, value: -14, to: Date()))
+      timeline.dayCalendar.present(showing: Calendar.current.date(byAdding: .day, value: -5, to: Date()))
     default: return
     }
     reportReady(window: window)
@@ -107,8 +114,8 @@ final class DemoDirector {
     NSApp.windows.first { $0.title == "TimeScroll" && $0.canBecomeMain }
   }
 
-  private func selectAndSummarize(_ preset: TimelineRangePreset, screen: String, timeline: TimelineModel, selection: TimelineRangeSelection) async {
-    guard let range = preset.range(now: Date(), calendar: .current) else { return }
+  private func selectAndSummarize(_ rangeName: String, screen: String, timeline: TimelineModel, selection: TimelineRangeSelection) async {
+    guard let range = DemoSchedule.summaryRange(named: rangeName, now: Date(), calendar: .current) else { return }
     selection.begin()
     selection.select(range)
     timeline.reveal(range)
@@ -160,7 +167,7 @@ final class DemoDirector {
     settings.blacklistBundleIds = manifest.excludedBundleIds
     settings.defaultSummaryModel = DemoMode.summaryModels[0]
     let defaults = UserDefaults.standard
-    defaults.set("tiles", forKey: "settings.searchViewMode")
+    defaults.set("list", forKey: "settings.searchViewMode")
     defaults.set(DemoMode.summaryModels[0], forKey: RangeSummaryServices.modelKey)
     defaults.set(true, forKey: AppDelegate.summarySetupShownKey)
   }

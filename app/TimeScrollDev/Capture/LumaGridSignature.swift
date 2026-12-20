@@ -28,23 +28,65 @@ struct LumaGridSignature: Equatable {
 
         let columns = Self.columns
         let rows = Self.rows
-        var sums = [UInt32](repeating: 0, count: columns * rows)
-        var counts = [UInt32](repeating: 0, count: columns * rows)
         // Sample every other pixel in both directions: 4x cheaper, still covers glyph strokes.
-        var y = 0
-        while y < height {
-            let cellRow = (y * rows / height) * columns
-            let row = pixels + y * stride
-            var x = 0
-            while x < width {
-                let cell = cellRow + x * columns / width
-                sums[cell] &+= UInt32(row[x])
-                counts[cell] &+= 1
-                x += 2
+        // Precompute the even-pixel span [start, end) of each grid column once so the inner
+        // loop does zero integer divisions, zero count updates, and zero array bounds checks.
+        let evenWidthLimit = (width + 1) & ~1
+        let evenHeightLimit = (height + 1) & ~1
+        cells = Array(unsafeUninitializedCapacity: columns * rows) { out, initializedCount in
+            withUnsafeTemporaryAllocation(of: Int.self, capacity: columns + 1) { colEdges in
+                for col in 0..<columns {
+                    let rawStart = (col * width + columns - 1) / columns
+                    colEdges[col] = (rawStart + 1) & ~1
+                }
+                colEdges[columns] = evenWidthLimit
+
+                withUnsafeTemporaryAllocation(of: UInt32.self, capacity: columns) { rowSums in
+                    for cellRow in 0..<rows {
+                        let rawYStart = (cellRow * height + rows - 1) / rows
+                        let yStart = (rawYStart + 1) & ~1
+                        let rawYEnd = cellRow + 1 < rows ? ((cellRow + 1) * height + rows - 1) / rows : height
+                        let yEnd = min(evenHeightLimit, (rawYEnd + 1) & ~1)
+                        let ySamples = max(0, (yEnd - yStart) >> 1)
+                        let outBase = cellRow * columns
+
+                        if ySamples == 0 {
+                            for col in 0..<columns { out[outBase + col] = 0 }
+                            continue
+                        }
+
+                        for col in 0..<columns { rowSums[col] = 0 }
+
+                        var y = yStart
+                        while y < yEnd {
+                            let row = pixels + y * stride
+                            for col in 0..<columns {
+                                var x = colEdges[col]
+                                let xEnd = colEdges[col + 1]
+                                var acc: UInt32 = 0
+                                while x + 6 < xEnd {
+                                    acc &+= UInt32(row[x]) &+ UInt32(row[x &+ 2]) &+ UInt32(row[x &+ 4]) &+ UInt32(row[x &+ 6])
+                                    x &+= 8
+                                }
+                                while x < xEnd {
+                                    acc &+= UInt32(row[x])
+                                    x &+= 2
+                                }
+                                rowSums[col] &+= acc
+                            }
+                            y &+= 2
+                        }
+
+                        for col in 0..<columns {
+                            let xSamples = (colEdges[col + 1] - colEdges[col]) >> 1
+                            let count = UInt32(xSamples * ySamples)
+                            out[outBase + col] = count > 0 ? UInt8(rowSums[col] / count) : 0
+                        }
+                    }
+                }
             }
-            y += 2
+            initializedCount = columns * rows
         }
-        cells = zip(sums, counts).map { sum, count in count > 0 ? UInt8(sum / count) : 0 }
     }
 
     /// Number of grid cells whose mean luma moved by at least `cellDeltaThreshold`.

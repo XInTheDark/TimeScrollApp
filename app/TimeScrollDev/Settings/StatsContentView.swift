@@ -20,33 +20,15 @@ struct StatsContentView: View {
             .frame(width: 64, alignment: .leading)
         }
         Divider()
-        VStack(alignment: .leading, spacing: 6) {
-          HStack {
-            Text("Snapshots:")
-            Text("\(summary.snapshotCount)").bold()
-          }
-          HStack {
-            Text("Storage:")
-            Text(StatsSummary.byteString(summary.storageBytes)).bold()
-          }
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+          row("Snapshots", summary.snapshotCount.formatted())
+          row("Storage", StatsSummary.byteString(summary.storageBytes))
           if let databaseBytes = summary.databaseBytes {
-            HStack {
-              Text("  - Snapshots:")
-              Text(StatsSummary.byteString(summary.snapshotBytes)).bold()
-            }.font(.footnote)
-            HStack {
-              Text("  - Database:")
-              Text(StatsSummary.byteString(databaseBytes)).bold()
-            }.font(.footnote)
+            detailRow("Snapshots", StatsSummary.byteString(summary.snapshotBytes))
+            detailRow("Database", StatsSummary.byteString(databaseBytes))
           }
-          HStack {
-            Text("  - Avg snapshot:")
-            Text(StatsSummary.byteString(summary.averageSnapshotBytes)).bold()
-          }.font(.footnote)
-          HStack {
-            Text("Usage:")
-            Text(StatsSummary.durationString(summary.usageSeconds)).bold()
-          }
+          detailRow("Average snapshot", StatsSummary.byteString(summary.averageSnapshotBytes))
+          row("Usage", StatsSummary.durationString(summary.usageSeconds))
         }
         HStack {
           Spacer()
@@ -57,6 +39,23 @@ struct StatsContentView: View {
       .frame(maxWidth: 420)
       Spacer(minLength: 0)
     }
+  }
+
+  private func row(_ label: String, _ value: String) -> some View {
+    GridRow {
+      Text(label)
+      Text(value).bold().monospacedDigit()
+    }
+  }
+
+  /// A part of the row above it.
+  private func detailRow(_ label: String, _ value: String) -> some View {
+    GridRow {
+      Text(label).padding(.leading, 14)
+      Text(value).monospacedDigit()
+    }
+    .font(.footnote)
+    .foregroundStyle(.secondary)
   }
 
   private var sliderValue: Binding<Double> {

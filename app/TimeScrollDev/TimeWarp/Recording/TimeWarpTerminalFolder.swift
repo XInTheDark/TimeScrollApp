@@ -9,12 +9,8 @@ enum TimeWarpTerminalFolder {
     guard stat(ttyPath, &info) == 0 else { return nil }
     let device = UInt32(bitPattern: info.st_rdev)
 
-    let capacity = Int(proc_listallpids(nil, 0)) + 64
-    guard capacity > 64 else { return nil }
-    var pids = [pid_t](repeating: 0, count: capacity)
-    let count = Int(proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.size)))
     var fallback: pid_t?
-    for pid in pids.prefix(max(0, count)) where pid > 0 {
+    for pid in processes(onDevice: device) {
       var bsd = proc_bsdinfo()
       let size = Int32(MemoryLayout<proc_bsdinfo>.size)
       guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, size) == size, bsd.e_tdev == device else { continue }
@@ -23,6 +19,15 @@ enum TimeWarpTerminalFolder {
       if fallback == nil { fallback = pid }
     }
     return fallback.flatMap(currentDirectory(of:))
+  }
+
+  /// Only the terminal's own processes, which is far cheaper than looking through every process.
+  static func processes(onDevice device: UInt32) -> [pid_t] {
+    let bytes = proc_listpids(UInt32(PROC_TTY_ONLY), device, nil, 0)
+    guard bytes > 0 else { return [] }
+    var pids = [pid_t](repeating: 0, count: Int(bytes) / MemoryLayout<pid_t>.size + 16)
+    let filled = proc_listpids(UInt32(PROC_TTY_ONLY), device, &pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+    return pids.prefix(max(0, Int(filled)) / MemoryLayout<pid_t>.size).filter { $0 > 0 }
   }
 
   static func currentDirectory(of pid: pid_t) -> String? {

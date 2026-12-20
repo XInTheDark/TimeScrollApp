@@ -12,8 +12,15 @@ final class EmbeddingANNIndexStore {
         let updatedAtMs: Int64
     }
 
+    /// Each save rewrites the whole index file (hundreds of thousands of entries), and the file is
+    /// only a cache checked against the database, so capture-time changes are saved this rarely.
+    static let upsertSaveDelay: TimeInterval = 10 * 60
+
     private let queue = DispatchQueue(label: "TimeScroll.Search.EmbeddingANNIndexStore", qos: .utility)
     private var cache: [VectorSearchIdentity: EmbeddingANNIndex] = [:]
+    /// An index found behind the database, kept only until the build that follows takes it to
+    /// bring up to date.
+    private var behind: [VectorSearchIdentity: EmbeddingANNIndex] = [:]
     private var buildsInFlight: Set<VectorSearchIdentity> = []
     private var buildGenerations: [VectorSearchIdentity: Int] = [:]
     private var pendingSaves: [VectorSearchIdentity: DispatchWorkItem] = [:]
@@ -31,18 +38,21 @@ final class EmbeddingANNIndexStore {
             if let cached = cache[identity], cached.metadata.matches(identity: identity, stats: stats) {
                 return cached
             }
-            cache.removeValue(forKey: identity)
-
-            guard let loaded = loadIndexFromDisk(identity: identity, stats: stats) else {
+            guard let found = cache.removeValue(forKey: identity) ?? loadIndexFromDisk(identity: identity) else {
                 return nil
             }
-            cache[identity] = loaded
-            return loaded
+            guard found.metadata.matches(identity: identity, stats: stats) else {
+                behind[identity] = found
+                return nil
+            }
+            cache[identity] = found
+            return found
         }
     }
 
     func scheduleBuildIfNeeded(identity: VectorSearchIdentity, stats: EmbeddingStats) {
         queue.async {
+            let behind = self.behind.removeValue(forKey: identity)
             guard EmbeddingANNIndexBuilder.shouldBuildIndex(for: stats.count) else { return }
             if let cached = self.cache[identity], cached.metadata.matches(identity: identity, stats: stats) {
                 return
@@ -53,7 +63,8 @@ final class EmbeddingANNIndexStore {
             self.buildGenerations[identity] = generation
 
             DispatchQueue.global(qos: .utility).async {
-                let built = self.buildIndex(identity: identity, stats: stats)
+                let built = behind.flatMap { self.caughtUp($0, identity: identity, stats: stats) }
+                    ?? self.buildIndex(identity: identity, stats: stats)
                 self.queue.async {
                     self.buildsInFlight.remove(identity)
                     guard self.buildGenerations[identity] == generation else { return }
@@ -64,7 +75,7 @@ final class EmbeddingANNIndexStore {
                         }
                     }
                     self.cache[identity] = built
-                    self.saveIndexSoon(built, identity: identity, delay: 0)
+                    self.scheduleSave(identity: identity, delay: 0, replacingPending: true)
                 }
             }
         }
@@ -95,7 +106,8 @@ final class EmbeddingANNIndexStore {
                   !index.clusters.isEmpty else { return }
             index = self.applying(upsert, to: index)
             self.cache[identity] = index
-            self.saveIndexSoon(index, identity: identity, delay: 3.0)
+            // Captures arrive every few seconds; saving after each one rewrote the whole file each time.
+            self.scheduleSave(identity: identity, delay: Self.upsertSaveDelay, replacingPending: false)
         }
     }
 
@@ -104,6 +116,7 @@ final class EmbeddingANNIndexStore {
             self.buildGenerations[identity] = (self.buildGenerations[identity] ?? 0) + 1
             self.pendingSaves.removeValue(forKey: identity)?.cancel()
             self.cache.removeValue(forKey: identity)
+            self.behind.removeValue(forKey: identity)
             self.buildsInFlight.remove(identity)
             self.pendingUpserts.removeValue(forKey: identity)
             self.removeIndexFile(for: identity)
@@ -116,6 +129,7 @@ final class EmbeddingANNIndexStore {
             self.pendingSaves.removeAll()
             self.pendingUpserts.removeAll()
             self.cache.removeAll()
+            self.behind.removeAll()
             self.buildsInFlight.removeAll()
             self.buildGenerations.removeAll()
         }
@@ -131,6 +145,17 @@ private extension EmbeddingANNIndexStore {
                                                   limit: limit,
                                                   beforeStartedAtMs: before?.startedAtMs,
                                                   beforeSnapshotId: before?.snapshotId)) ?? []
+        }
+    }
+
+    func caughtUp(_ index: EmbeddingANNIndex, identity: VectorSearchIdentity, stats: EmbeddingStats) -> EmbeddingANNIndex? {
+        EmbeddingANNIndexCatchUp.apply(to: index, identity: identity, stats: stats) { afterMs, throughMs, limit in
+            (try? DB.shared.embeddingIndexEntries(requireDim: identity.dim,
+                                                  requireProvider: identity.provider,
+                                                  requireModel: identity.model,
+                                                  updatedAfterMs: afterMs,
+                                                  throughMs: throughMs,
+                                                  limit: limit)) ?? []
         }
     }
 
@@ -181,7 +206,8 @@ private extension EmbeddingANNIndexStore {
         return index
     }
 
-    func loadIndexFromDisk(identity: VectorSearchIdentity, stats: EmbeddingStats) -> EmbeddingANNIndex? {
+    /// The saved index, which may be behind the database. A file that can't be read is removed.
+    func loadIndexFromDisk(identity: VectorSearchIdentity) -> EmbeddingANNIndex? {
         guard let url = fileURL(for: identity) else { return nil }
         let payload: Data
         do {
@@ -197,18 +223,25 @@ private extension EmbeddingANNIndexStore {
             return nil
         }
         let decoder = PropertyListDecoder()
-        guard let index = try? decoder.decode(EmbeddingANNIndex.self, from: decodedData),
-              index.metadata.matches(identity: identity, stats: stats) else {
+        guard let index = try? decoder.decode(EmbeddingANNIndex.self, from: decodedData) else {
             removeIndexFile(for: identity)
             return nil
         }
         return index
     }
 
-    func saveIndexSoon(_ index: EmbeddingANNIndex, identity: VectorSearchIdentity, delay: TimeInterval) {
-        pendingSaves.removeValue(forKey: identity)?.cancel()
+    /// Saves the index cached for `identity` when the delay ends. Without `replacingPending`, a save
+    /// already scheduled is kept, so steady upserts save at most once per delay instead of never.
+    func scheduleSave(identity: VectorSearchIdentity, delay: TimeInterval, replacingPending: Bool) {
+        if let pending = pendingSaves[identity] {
+            guard replacingPending else { return }
+            pending.cancel()
+        }
         let work = DispatchWorkItem { [weak self] in
-            self?.saveIndex(index, identity: identity)
+            guard let self else { return }
+            self.pendingSaves.removeValue(forKey: identity)
+            guard let index = self.cache[identity] else { return }
+            self.saveIndex(index, identity: identity)
         }
         pendingSaves[identity] = work
         queue.asyncAfter(deadline: .now() + delay, execute: work)

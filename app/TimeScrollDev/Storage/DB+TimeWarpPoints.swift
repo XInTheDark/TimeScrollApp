@@ -20,10 +20,11 @@ extension DB {
     var stmt: OpaquePointer?
     defer { sqlite3_finalize(stmt) }
     let sql = """
-    SELECT s.start_ms, v.value, a.value
+    SELECT s.start_ms, v.value, a.value, w.windows
     FROM ts_tw_span s
     JOIN ts_tw_value v ON v.id = s.value_id
     LEFT JOIN ts_tw_value a ON a.id = s.app_id
+    LEFT JOIN ts_tw_workspace w ON w.span_id = s.id
     WHERE s.kind = 'warpPoint' AND s.start_ms >= ? AND s.start_ms < ?
     ORDER BY s.start_ms
     LIMIT \(timeWarpPointLimit);
@@ -35,7 +36,8 @@ extension DB {
     while sqlite3_step(stmt) == SQLITE_ROW {
       points.append(TimeWarpPointNote(timeMs: sqlite3_column_int64(stmt, 0),
                                       note: sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? "",
-                                      appBundleId: sqlite3_column_text(stmt, 2).map { String(cString: $0) }))
+                                      appBundleId: sqlite3_column_text(stmt, 2).map { String(cString: $0) },
+                                      hasWorkspace: sqlite3_column_int64(stmt, 3) > 0))
     }
     return points
   }

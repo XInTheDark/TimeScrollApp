@@ -26,7 +26,7 @@ final class StorageMigrationIntegrationTests: XCTestCase {
         try "mine".data(using: .utf8)!.write(to: unrelated)
 
         // Run transfer
-        XCTAssertTrue(try StorageMigrationManager.transfer(from: oldRoot, to: newRoot))
+        XCTAssertEqual(StorageTransfer.move(from: oldRoot, to: newRoot), .moved)
 
         // Both files should exist under newRoot
         XCTAssertTrue(fm.fileExists(atPath: newRoot.appendingPathComponent("Snapshots/day/img.png").path))

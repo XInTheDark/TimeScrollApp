@@ -19,7 +19,8 @@ enum TimeWarpAlreadyOpen {
       case .page: return openNow.pages.contains(item.value)
       case .document, .folder: return openNow.paths.contains(standardized(item.value))
       case .app: return openNow.apps.contains(item.value)
-      case .warpPoint: return false
+      // Choosing a window means bringing it forward, so it is never skipped.
+      case .window, .warpPoint: return false
       }
     }.map(\.id))
   }
@@ -39,7 +40,8 @@ enum TimeWarpAlreadyOpen {
       openNow.apps.insert(bundleId)
       guard bundleIds.contains(bundleId), !excluded.contains(bundleId) else { continue }
       let allowed = TimeWarpAppleEvents.permission(bundleId: bundleId, askUser: false) == .allowed
-      for item in reader.read(pid: app.processIdentifier, bundleId: bundleId, excluded: excluded, appleEventsAllowed: allowed) ?? [] {
+      let front = TimeWarpFrontApp(pid: app.processIdentifier, bundleId: bundleId, name: app.localizedName)
+      for item in reader.read(front, excluded: excluded, appleEventsAllowed: allowed) ?? [] {
         switch item.kind {
         case .page: openNow.pages.insert(item.value)
         case .document, .folder: openNow.paths.insert(standardized(item.value))

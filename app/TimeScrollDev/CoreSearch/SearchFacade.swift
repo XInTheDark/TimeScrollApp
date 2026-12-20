@@ -27,6 +27,9 @@ public struct RowOut {
     public let ocrText: String
     /// JPEG-encoded snapshot image, when requested.
     public let imageJPEG: Data?
+    /// When and in which app the snapshot was taken, for annotating the row.
+    public let startedAtMs: Int64
+    public let appBundleId: String?
 }
 
 public final class SearchFacade {
@@ -88,7 +91,8 @@ public final class SearchFacade {
                 let maxPixel = min(Self.maxImageMaxPixel, max(Self.minImageMaxPixel, a.imageMaxPixel ?? Self.defaultImageMaxPixel))
                 jpeg = Self.imageJPEG(for: r, maxPixel: maxPixel)
             }
-            return RowOut(timeISO8601: ts, app: app, ocrText: String(content), imageJPEG: jpeg)
+            return RowOut(timeISO8601: ts, app: app, ocrText: String(content), imageJPEG: jpeg,
+                          startedAtMs: r.startedAtMs, appBundleId: r.appBundleId)
         }
         guard VaultMediaAccess.isCurrent(access, for: accessURL) else {
             throw NSError(domain: "TimeScroll.Vault", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vault locked during search."])
@@ -101,6 +105,14 @@ public final class SearchFacade {
     public static let maxImageMaxPixel = 2048
     public static let maxImagesPerResponse = 10
     private static let jpegQuality = 0.7
+
+    /// One screen capture's image, sized and encoded as search results are.
+    static func imageJPEG(path: String, startedAtMs: Int64, maxPixel: Int?) -> Data? {
+        let capture = SearchResult(id: 0, startedAtMs: startedAtMs, endedAtMs: nil, path: path, appBundleId: nil, appName: nil,
+                                   thumbPath: nil, captureKind: .screen, audioSourceKind: nil, audioAssetId: nil,
+                                   audioDurationMs: nil, content: "")
+        return imageJPEG(for: capture, maxPixel: min(maxImageMaxPixel, max(minImageMaxPixel, maxPixel ?? defaultImageMaxPixel)))
+    }
 
     private static func imageJPEG(for r: SearchResult, maxPixel: Int) -> Data? {
         let url = URL(fileURLWithPath: r.path)

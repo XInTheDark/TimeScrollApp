@@ -12,7 +12,6 @@ struct StoragePane: View {
     @State private var migrating = false
     @State private var progress = ""
     @State private var pendingBackupFolder: URL?
-    @State private var showReductionDetails = false
     @State private var showCompactionDetails = false
 
     var body: some View {
@@ -42,7 +41,7 @@ struct StoragePane: View {
                     }
                 }
 
-                Toggle("Backup older snapshots instead of deleting them", isOn: $settings.backupEnabled)
+                Toggle("Back up older snapshots instead of deleting them", isOn: $settings.backupEnabled)
                     .help("During pruning, older snapshots move to the backup folder instead of being deleted.")
 
                 if settings.backupEnabled {
@@ -81,7 +80,7 @@ struct StoragePane: View {
                     .fixedSize()
                 }
 
-                LabeledContent("Max long edge") {
+                LabeledContent("Longest side") {
                     SettingsSlider(
                         value: Binding(get: { Double(settings.maxLongEdge) }, set: { settings.maxLongEdge = Int($0) }),
                         in: 0...3000,
@@ -95,46 +94,13 @@ struct StoragePane: View {
                         value: $settings.lossyQuality,
                         in: 0.3...0.9,
                         step: 0.05,
-                        valueText: String(format: "%.2f", settings.lossyQuality)
+                        valueText: String(format: "%.0f%%", settings.lossyQuality * 100)
                     )
                 }
             } header: {
                 Text("Encoding")
             } footer: {
                 Text("Encoding changes apply to new snapshots.")
-            }
-
-            Section {
-                Toggle("Skip near-duplicates", isOn: $settings.dedupEnabled)
-                Toggle("Adaptive sampling", isOn: $settings.adaptiveSampling)
-                Toggle("Refresh timeline on new snapshot", isOn: $settings.refreshOnNewSnapshot)
-
-                DisclosureGroup("Details", isExpanded: $showReductionDetails) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        LabeledContent("Duplicate tolerance") {
-                            SettingsSlider(
-                                value: Binding(get: { Double(settings.dedupHammingThreshold) }, set: { settings.dedupHammingThreshold = Int($0) }),
-                                in: 0...16,
-                                step: 1,
-                                valueText: "\(settings.dedupHammingThreshold)"
-                            )
-                            .disabled(!settings.dedupEnabled)
-                        }
-
-                        LabeledContent("Max sampling interval") {
-                            SettingsSlider(
-                                value: $settings.adaptiveMaxInterval,
-                                in: 5.0...30.0,
-                                step: 5.0,
-                                valueText: String(format: "%.0f s", settings.adaptiveMaxInterval)
-                            )
-                            .disabled(!settings.adaptiveSampling)
-                        }
-                    }
-                    .padding(.top, 8)
-                }
-            } header: {
-                Text("Capture Reduction")
             }
 
             Section {
@@ -155,11 +121,11 @@ struct StoragePane: View {
                 if settings.autoCompactEnabled {
                     DisclosureGroup("Compaction settings", isExpanded: $showCompactionDetails) {
                         VStack(alignment: .leading, spacing: 12) {
-                            LabeledContent("Degrade after") {
+                            LabeledContent("Compact after") {
                                 SettingsNumberField(value: $settings.degradeAfterDays, formatter: Self.intFormatter, unit: "days")
                             }
 
-                            LabeledContent("Degrade size") {
+                            LabeledContent("Longest side") {
                                 SettingsSlider(
                                     value: Binding(get: { Double(settings.degradeMaxLongEdge) }, set: { settings.degradeMaxLongEdge = Int($0) }),
                                     in: 600...2000,
@@ -168,12 +134,12 @@ struct StoragePane: View {
                                 )
                             }
 
-                            LabeledContent("Degrade quality") {
+                            LabeledContent("Quality") {
                                 SettingsSlider(
                                     value: $settings.degradeQuality,
                                     in: 0.3...0.8,
                                     step: 0.05,
-                                    valueText: String(format: "%.2f", settings.degradeQuality)
+                                    valueText: String(format: "%.0f%%", settings.degradeQuality * 100)
                                 )
                             }
                         }
@@ -181,7 +147,7 @@ struct StoragePane: View {
                     }
                 }
             } header: {
-                Text("Aging & Compaction")
+                Text("Older Snapshots")
             } footer: {
                 Text("Compaction can shrink older snapshots to save space while keeping recent data detailed.")
             }
@@ -198,7 +164,7 @@ struct StoragePane: View {
                     }
                 }
             } header: {
-                Text("Danger Zone")
+                Text("Reset")
             }
         }
         .formStyle(.grouped)
@@ -371,7 +337,7 @@ private struct StorageLocationChangeSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { onCancel() }
-                Button("Apply Change") { onApply() }
+                Button("Change Location") { onApply() }
                     .keyboardShortcut(.defaultAction)
             }
         }

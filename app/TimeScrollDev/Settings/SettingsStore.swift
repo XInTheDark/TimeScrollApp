@@ -82,7 +82,6 @@ final class SettingsStore: ObservableObject {
     @Published var fuzziness: Fuzziness = .low { didSet { if !isLoading { save() } } }
     @Published var retentionDays: Int = SettingsStore.defaultRetentionDays { didSet { if !isLoading { save() } } }
     @Published var showHighlights: Bool = true { didSet { if !isLoading { save() } } }
-    @Published var searchGroupsSessions: Bool = true { didSet { if !isLoading { save() } } }
     @Published var sessionSensitivity: SessionSensitivity = .balanced { didSet { if !isLoading { save() } } }
     @Published var recentOCRBoxesOnly: Bool = false { didSet { if !isLoading { save() } } }
     @Published var debugMode: Bool = false { didSet { if !isLoading { save() } } }
@@ -196,9 +195,6 @@ final class SettingsStore: ObservableObject {
         if rd > 0 { retentionDays = rd }
         if defaults.object(forKey: "settings.showHighlights") != nil {
             showHighlights = defaults.bool(forKey: "settings.showHighlights")
-        }
-        if defaults.object(forKey: "settings.searchGroupSessions") != nil {
-            searchGroupsSessions = defaults.bool(forKey: "settings.searchGroupSessions")
         }
         sessionSensitivity = SessionSensitivity.stored(in: defaults)
         if defaults.object(forKey: "settings.recentOCRBoxesOnly") != nil {
@@ -391,7 +387,6 @@ final class SettingsStore: ObservableObject {
         StoragePaths.setShared(fuzziness.rawValue, forKey: "settings.fuzziness")
         defaults.set(retentionDays, forKey: "settings.retentionDays")
         defaults.set(showHighlights, forKey: "settings.showHighlights")
-        defaults.set(searchGroupsSessions, forKey: "settings.searchGroupSessions")
         defaults.set(sessionSensitivity.rawValue, forKey: SessionSensitivity.defaultsKey)
         defaults.set(recentOCRBoxesOnly, forKey: "settings.recentOCRBoxesOnly")
         defaults.set(debugMode, forKey: "settings.debugMode")

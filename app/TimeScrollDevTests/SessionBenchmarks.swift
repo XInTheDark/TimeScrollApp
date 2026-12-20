@@ -234,12 +234,6 @@ final class SessionBenchmarks {
       })
     }
     report("sessions.band_plan_2000_sessions_cached_widths", cachedPlanMs, "ms")
-
-    let hits = (0..<SearchSessionPager.maxPool).map { index in
-      SearchSessionGrouperTests.hit(Int64(index), at: Int64(random.int(Int(start))))
-    }
-    let groupMs = medianMs(runs: 7) { _ = SearchSessionGrouper.group(hits, sessions: sessions) }
-    report("sessions.group_4000_hits", groupMs, "ms")
   }
 
   private func exec(_ sql: String) {

@@ -448,7 +448,7 @@ final class TimelineModel: ObservableObject {
                 self.isLoading = false
 
                 guard deletionSucceeded else {
-                    NSSound.beep()
+                    ActionFailureAlert.show("The snapshot couldn’t be deleted")
                     self.load()
                     return
                 }

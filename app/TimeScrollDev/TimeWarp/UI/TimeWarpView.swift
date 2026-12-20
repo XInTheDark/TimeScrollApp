@@ -115,11 +115,16 @@ struct TimeWarpView: View {
       emptyState
     } else {
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 14, pinnedViews: []) {
+        // Every row is a direct child, so only the rows in view are built.
+        LazyVStack(alignment: .leading, spacing: 4) {
           if model.selection.choices.scope == .everythingOpen && !model.plan.hasOpenItems {
             openItemsNotice
+              .padding(.bottom, 10)
           }
-          if !model.plan.notes.isEmpty { notesSection }
+          if !model.plan.notes.isEmpty {
+            notesSection
+              .padding(.bottom, 10)
+          }
           ForEach(model.visibleGroups) { group in
             groupSection(group)
           }
@@ -185,6 +190,14 @@ struct TimeWarpView: View {
             .lineLimit(3)
             .fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: 8)
+          Button {
+            TimeWarpPointsWindowController.shared.present(timeMs: note.timeMs)
+          } label: {
+            Image(systemName: "macwindow.on.rectangle")
+          }
+          .buttonStyle(.borderless)
+          .help("Show saved windows")
+          .accessibilityLabel("Show saved windows")
           Text(TimeWarpItemText.time(note.timeMs))
             .font(.callout.monospacedDigit())
             .foregroundStyle(.secondary)
@@ -195,24 +208,31 @@ struct TimeWarpView: View {
 
   private func groupSection(_ group: TimeWarpGroup) -> some View {
     let items = model.selection.visibleItems(in: group, plan: model.plan)
-    let openable = items.filter { !model.missingIds.contains($0.id) }
-    return VStack(alignment: .leading, spacing: 4) {
-      Group {
-        if openable.isEmpty {
-          Toggle(isOn: .constant(false)) { groupLabel(group, count: items.count) }
-            .disabled(true)
-        } else {
-          // Each source writes through the group setter, so the group's choice is remembered.
-          Toggle(sources: openable.map { groupBinding(for: $0, in: group) }, isOn: \.self) { groupLabel(group, count: items.count) }
-        }
-      }
-      .toggleStyle(.checkbox)
+    return Section {
       ForEach(items) { item in
         TimeWarpItemRow(item: item, momentMs: model.target.momentMs, isMissing: model.missingIds.contains(item.id),
                         isChecked: binding(for: item))
           .padding(.leading, 20)
       }
+    } header: {
+      groupHeader(group, items: items)
+        .padding(.top, group == model.visibleGroups.first ? 0 : 10)
     }
+  }
+
+  @ViewBuilder
+  private func groupHeader(_ group: TimeWarpGroup, items: [TimeWarpPlanItem]) -> some View {
+    let openable = items.filter { !model.missingIds.contains($0.id) }
+    Group {
+      if openable.isEmpty {
+        Toggle(isOn: .constant(false)) { groupLabel(group, count: items.count) }
+          .disabled(true)
+      } else {
+        // Each source writes through the group setter, so the group's choice is remembered.
+        Toggle(sources: openable.map { groupBinding(for: $0, in: group) }, isOn: \.self) { groupLabel(group, count: items.count) }
+      }
+    }
+    .toggleStyle(.checkbox)
   }
 
   private func groupLabel(_ group: TimeWarpGroup, count: Int) -> some View {

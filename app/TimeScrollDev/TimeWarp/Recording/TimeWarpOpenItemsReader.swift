@@ -3,15 +3,17 @@ import Foundation
 
 /// Reads everything an app has open: every tab of a browser (Apple Events), the active tab of each
 /// browser window (Accessibility, when Apple Events are not allowed), every Finder folder, or every
-/// document window. Private and unclassified windows are left out. Returns nil when the app could
-/// not be read, so its recorded open items stay as they were.
+/// window's file or title. Private and unclassified windows are left out. Returns nil when the app
+/// could not be read, so its recorded open items stay as they were.
 final class TimeWarpOpenItemsReader {
   static let maxItemsPerApp = 500
 
   private let appleEvents = TimeWarpAppleEvents()
   private let classifier = TimeWarpWindowClassifier()
+  private let webAreas = TimeWarpWebAreaLocator()
 
-  func read(pid: pid_t, bundleId: String, excluded: Set<String>, appleEventsAllowed: Bool) -> Set<TimeWarpItem>? {
+  func read(_ app: TimeWarpFrontApp, excluded: Set<String>, appleEventsAllowed: Bool) -> Set<TimeWarpItem>? {
+    let pid = app.pid, bundleId = app.bundleId
     guard !excluded.contains(bundleId) else { return [] }
     let browser = TimeWarpBrowserCatalog.browser(forBundleId: bundleId)
     let profile = PrivateBrowsingCatalog.profile(forBundleId: bundleId)
@@ -27,7 +29,7 @@ final class TimeWarpOpenItemsReader {
     if bundleId == TimeWarpBrowserCatalog.finderBundleId {
       return appleEventsAllowed ? finderFolders() : nil
     }
-    return capped(documents(pid: pid))
+    return capped(windowItems(app))
   }
 
   /// iTerm2's current folder: the tty of the front session, then the folder of its foreground process.
@@ -40,6 +42,7 @@ final class TimeWarpOpenItemsReader {
 
   func forgetWindows() {
     classifier.forgetAll()
+    webAreas.forgetAll()
   }
 
   // MARK: Browsers
@@ -118,13 +121,13 @@ final class TimeWarpOpenItemsReader {
     for window in TimeWarpWindowReader.windows(pid: pid) {
       let facts = TimeWarpWindowReader.facts(of: window)
       guard classifier.verdict(for: facts, profile: profile) == .normal,
-            let page = TimeWarpFrontReader.page(facts: facts, browser: browser) else { continue }
+            let page = TimeWarpFrontReader.page(facts: facts, browser: browser, webAreas: webAreas) else { continue }
       items.insert(page)
     }
     return items
   }
 
-  // MARK: Finder and documents
+  // MARK: Finder and other windows
 
   private func finderFolders() -> Set<TimeWarpItem>? {
     let body = """
@@ -142,11 +145,9 @@ final class TimeWarpOpenItemsReader {
     })
   }
 
-  private func documents(pid: pid_t) -> Set<TimeWarpItem> {
-    Set(TimeWarpWindowReader.windows(pid: pid).compactMap { window in
-      TimeWarpWindowReader.facts(of: window).document
-        .flatMap(TimeWarpDocumentFilter.path(fromDocument:))
-        .flatMap(TimeWarpFrontReader.fileItem(path:))
+  private func windowItems(_ app: TimeWarpFrontApp) -> Set<TimeWarpItem> {
+    Set(TimeWarpWindowReader.windows(pid: app.pid).compactMap { window in
+      TimeWarpFrontReader.item(facts: TimeWarpWindowReader.facts(of: window), app: app)
     })
   }
 

@@ -6,6 +6,9 @@ import AppKit
 struct ZoomableImageView: NSViewRepresentable {
     let image: NSImage
     let rects: [CGRect]
+    /// A region to zoom to (0...1, origin bottom left); nil shows the whole image.
+    var focus: CGRect? = nil
+    var onClick: (() -> Void)? = nil
 
     // Update content highlights without recreating the scroll view.
     func makeNSView(context: Context) -> ZoomScrollView {
@@ -19,7 +22,9 @@ struct ZoomableImageView: NSViewRepresentable {
         let doc = ImageDocumentView(image: image, rects: rects)
         doc.translatesAutoresizingMaskIntoConstraints = false
         doc.setFrameSize(image.size)
+        doc.onClick = onClick
         scroll.documentView = doc
+        scroll.focus = focus
         // Perform two fit attempts to handle initial layout animations/sizing
         scroll.requestFitOnNextLayout(times: 2)
         return scroll
@@ -27,15 +32,21 @@ struct ZoomableImageView: NSViewRepresentable {
 
     func updateNSView(_ nsView: ZoomScrollView, context: Context) {
         if let doc = nsView.documentView as? ImageDocumentView {
+            doc.onClick = onClick
+            let focusChanged = nsView.focus != focus
+            nsView.focus = focus
             if doc.image !== image {
                 doc.image = image
                 doc.rects = rects
                 doc.setFrameSize(image.size)
                 doc.needsDisplay = true
                 nsView.requestFitOnNextLayout(times: 2)
-            } else if doc.rects != rects {
-                doc.rects = rects
-                doc.needsDisplay = true
+            } else {
+                if doc.rects != rects {
+                    doc.rects = rects
+                    doc.needsDisplay = true
+                }
+                if focusChanged { nsView.fitToContent() }
             }
         }
     }
@@ -43,6 +54,7 @@ struct ZoomableImageView: NSViewRepresentable {
 
 final class ZoomScrollView: NSScrollView {
     private var fitPendingCount: Int = 0
+    var focus: CGRect?
     override var acceptsFirstResponder: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -65,8 +77,21 @@ final class ZoomScrollView: NSScrollView {
         let viewSize = self.contentView.bounds.size
         guard viewSize.width > 0 && viewSize.height > 0 else { return }
         // Ask NSScrollView to compute the best magnification to fit the document
-        self.magnify(toFit: doc.bounds)
-        centerContent()
+        guard let focus else {
+            self.magnify(toFit: doc.bounds)
+            centerContent()
+            return
+        }
+        magnify(toFit: Self.zoomRect(focus, in: contentSize))
+    }
+
+    /// A readable window around `focus`: under half the image wide, never smaller than the match.
+    static func zoomRect(_ focus: CGRect, in size: CGSize) -> CGRect {
+        let width = min(size.width, max(focus.width * size.width * 1.3, size.width * 0.42))
+        let height = min(size.height, max(focus.height * size.height * 3, width * 0.5))
+        let x = min(max(0, focus.midX * size.width - width / 2), size.width - width)
+        let y = min(max(0, focus.midY * size.height - height / 2), size.height - height)
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     func requestFitOnNextLayout(times: Int = 1) {
@@ -135,6 +160,8 @@ final class CenteringClipView: NSClipView {
 final class ImageDocumentView: NSView {
     var image: NSImage
     var rects: [CGRect]
+    var onClick: (() -> Void)?
+    private var pressedAt: NSPoint?
 
     init(image: NSImage, rects: [CGRect]) {
         self.image = image
@@ -154,6 +181,15 @@ final class ImageDocumentView: NSView {
         // Move focus to the image so global key monitor handles shortcuts
         self.window?.makeFirstResponder(self)
         super.mouseDown(with: event)
+        pressedAt = event.locationInWindow
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        guard let start = pressedAt, event.clickCount == 1 else { return }
+        pressedAt = nil
+        let end = event.locationInWindow
+        if abs(end.x - start.x) < 4, abs(end.y - start.y) < 4 { onClick?() }
     }
 
     override func draw(_ dirtyRect: NSRect) {

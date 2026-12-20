@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var powerNotiTokens: [NSObjectProtocol] = []
     var captureStateCancellables: Set<AnyCancellable> = []
     var lastWakeRestartAt: TimeInterval = 0
+    var screenSaverObserver: ScreenSaverObserver?
     var terminationPreparationStarted = false
     #if canImport(Sparkle)
     var updaterController: SPUStandardUpdaterController!
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !TestHostEnvironment.isRunningUnitTests else { return }
         print("[App] applicationDidFinishLaunching")
         _ = UsageTracker.shared // Records the launch time before capture can write a snapshot.
         let bundleId = Bundle.main.bundleIdentifier ?? "(nil)"
@@ -87,16 +89,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.installWindowObservers()
             self?.installUpdateNotificationObservers()
             self?.installSleepWakeObservers()
+            self?.installScreenSaverObserver()
             StorageMaintenanceManager.shared.start()
             MCPBridgeServer.shared.start()
             BackgroundSummaryRunner.shared.start()
-            // Show onboarding when the currently configured capture/text modes still need permissions.
+            // Show onboarding when the currently configured capture/text modes still need permissions,
+            // or when setup relaunched to pick up newly granted ones.
             let captureSelection = CaptureModeSelection(settings: SettingsStore.shared)
             let hasRequiredPermissions = Permissions.hasRequiredCapturePermissions(
                 for: captureSelection,
                 textProcessingMode: SettingsStore.shared.textProcessingMode
             )
-            if !hasRequiredPermissions {
+            if !hasRequiredPermissions || OnboardingResume.isPending() {
                 self?.showOnboardingWindow()
             } else {
                 self?.applyAutoStartCaptureIfNeeded()
@@ -108,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 Task { await AudioSegmentProcessor.shared.resumePendingWork() }
             }
+            // A link that launched the app has waited for the window and vault state.
+            Task { await DeepLinkHandler.shared.appBecameReady() }
         }
     }
 
@@ -120,12 +126,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !TestHostEnvironment.isRunningUnitTests else { return .terminateNow }
         guard !terminationPreparationStarted else { return .terminateLater }
         terminationPreparationStarted = true
         Task { @MainActor in
             await AppState.shared.shutdown()
             if SettingsStore.shared.vaultEnabled {
-                VaultManager.shared.lockAfterCaptureStoppedForTermination()
+                await VaultManager.shared.lockAfterCaptureStoppedForTermination()
             }
             sender.reply(toApplicationShouldTerminate: true)
         }
@@ -145,6 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard !TestHostEnvironment.isRunningUnitTests else { return }
         SettingsStore.shared.flush()
         // Ensure any open HEVC writers are flushed (best-effort with timeout)
         AppState.shared.captureManager.flushWriters()

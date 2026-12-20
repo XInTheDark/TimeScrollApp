@@ -35,10 +35,12 @@ extension DB {
                      endMs: Int64? = nil,
                      captureKinds: [CaptureKind]? = nil,
                      audioSourceKinds: [AudioSourceKind]? = nil,
+                     newestFirst: Bool = true,
                      limit: Int = 1000,
                      offset: Int = 0) throws -> [SnapshotMeta] {
         guard !ftsParts.isEmpty else { return [] }
         let rows = try searchUnified(ftsParts: ftsParts,
+                                     newestFirst: newestFirst,
                                      appBundleIds: appBundleIds,
                                      startMs: startMs,
                                      endMs: endMs,
@@ -125,6 +127,7 @@ extension DB {
 
     /// Core FTS search used by both `searchMetas` and `searchWithContent` wrappers.
     private func searchUnified(ftsParts: [String],
+                               newestFirst: Bool = true,
                                appBundleIds: [String]?,
                                startMs: Int64?,
                                endMs: Int64?,
@@ -168,7 +171,7 @@ extension DB {
                                    alias: "s",
                                    captureKinds: captureKinds,
                                    audioSourceKinds: audioSourceKinds)
-            sql += " ORDER BY s.started_at_ms DESC LIMIT ? OFFSET ?;"
+            sql += " ORDER BY s.started_at_ms \(newestFirst ? "DESC" : "ASC") LIMIT ? OFFSET ?;"
 
             var stmt: OpaquePointer?
             defer { sqlite3_finalize(stmt) }

@@ -30,6 +30,7 @@ enum TimeWarpLauncher {
     var filesByApp: [URL?: [URL]] = [:]
     var apps: [URL] = []
     var foldersByApp: [URL?: [URL]] = [:]
+    var windows: [(app: URL, bundleId: String, title: String)] = []
 
     for item in items {
       switch TimeWarpOpenSafety.check(item) {
@@ -43,6 +44,8 @@ enum TimeWarpLauncher {
         foldersByApp[terminal, default: []].append(url)
       case let .app(url):
         apps.append(url)
+      case let .window(app, bundleId, title):
+        windows.append((app, bundleId, title))
       case .missing:
         result.missing += 1
         continue
@@ -57,6 +60,10 @@ enum TimeWarpLauncher {
       result.failed += count - opened
     }
     for url in apps { tally(await openApplication(url) ? 1 : 0, of: 1) }
+    for window in windows {
+      let raised = await TimeWarpWindowRaiser.raise(app: window.app, bundleId: window.bundleId, title: window.title)
+      tally(raised ? 1 : 0, of: 1)
+    }
     for (bundleId, urls) in pagesByBrowser {
       if inNewWindow, let bundleId, await openInNewWindow(urls, bundleId: bundleId) {
         tally(urls.count, of: urls.count)
@@ -96,9 +103,9 @@ enum TimeWarpLauncher {
     return (try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)) != nil
   }
 
-  /// Opens the pages as tabs of a new window, over Apple Events. False if that is not possible,
-  /// so the caller opens them the usual way.
-  private static func openInNewWindow(_ urls: [URL], bundleId: String) async -> Bool {
+  /// Opens the pages as tabs of a new window, over Apple Events, with the one at `activeIndex` in
+  /// front. False if that is not possible, so the caller opens them the usual way.
+  static func openInNewWindow(_ urls: [URL], bundleId: String, activeIndex: Int? = nil) async -> Bool {
     guard let browser = TimeWarpBrowserCatalog.browser(forBundleId: bundleId), browser.listsTabsOverAppleEvents,
           !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty, !urls.isEmpty else { return false }
     // Addresses are already valid URLs; quotes and backslashes are escaped so none can end the string.
@@ -107,7 +114,13 @@ enum TimeWarpLauncher {
       ? "make new document with properties {URL:\(quoted[0])}"
       : "make new window\nset URL of active tab of window 1 to \(quoted[0])"
     let rest = quoted.dropFirst().map { "tell window 1 to make new tab with properties {URL:\($0)}" }.joined(separator: "\n")
-    let body = "\(opening)\n\(rest)\nactivate\nreturn true"
+    var select = ""
+    if let activeIndex, quoted.indices.contains(activeIndex) {
+      select = browser.family == .safari
+        ? "set current tab of window 1 to tab \(activeIndex + 1) of window 1"
+        : "set active tab index of window 1 to \(activeIndex + 1)"
+    }
+    let body = "\(opening)\n\(rest)\n\(select)\nactivate\nreturn true"
     return await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
         let ok = TimeWarpAppleEvents().run(bundleId: bundleId, body: body, timeoutSeconds: 30)?.booleanValue ?? false

@@ -6,16 +6,22 @@ import SQLite3
 #endif
 
 /// A span to start: what the recorder saw and when.
-struct TimeWarpSpanStart: Equatable, Sendable {
+struct TimeWarpSpanStart: Equatable, Codable, Sendable {
   let item: TimeWarpItem
   let source: TimeWarpSource
   let appBundleId: String?
   let startMs: Int64
+
+  func titled(_ title: String?) -> TimeWarpSpanStart {
+    var item = item
+    item.title = title
+    return TimeWarpSpanStart(item: item, source: source, appBundleId: appBundleId, startMs: startMs)
+  }
 }
 
-/// Writes for Time Warp: spans of what was in front or open, and single events. Strings are stored
-/// once in `ts_tw_value` and referenced by id. A span in progress has `is_open = 1` and is stored
-/// ending where it started; it gets its end when it closes.
+/// Time Warp's tables and row-level writes: spans of what was in front or open, and single events.
+/// Strings are stored once in `ts_tw_value` and referenced by id. A span in progress has
+/// `is_open = 1` and is stored ending where it started; it gets its end when it closes.
 extension DB {
   /// Longest a stored span may be. The recorder caps longer spans, so a range query only has to
   /// look this far before the range starts (see `timeWarpSpans(from:to:)`).
@@ -47,48 +53,14 @@ extension DB {
     CREATE INDEX IF NOT EXISTS idx_ts_tw_span_value ON ts_tw_span(value_id);
     CREATE INDEX IF NOT EXISTS idx_ts_tw_span_title ON ts_tw_span(title_id) WHERE title_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_ts_tw_span_warp_point ON ts_tw_span(start_ms) WHERE kind = 'warpPoint';
+    CREATE TABLE IF NOT EXISTS ts_tw_workspace (
+        span_id INTEGER PRIMARY KEY,
+        windows INTEGER NOT NULL,
+        items INTEGER NOT NULL,
+        data BLOB NOT NULL
+    );
     """
     _ = sqlite3_exec(db, sql, nil, nil, nil)
-  }
-
-  /// Starts an open span; returns its id, or nil if the database is unavailable (locked vault).
-  func timeWarpOpenSpan(_ start: TimeWarpSpanStart) -> Int64? {
-    timeWarpInsert(start, endMs: start.startMs, isOpen: true)
-  }
-
-  /// Records a single moment, such as a finished download or a Warp point.
-  @discardableResult
-  func timeWarpRecordEvent(_ item: TimeWarpItem, appBundleId: String?, atMs: Int64) -> Bool {
-    let start = TimeWarpSpanStart(item: item, source: .event, appBundleId: appBundleId, startMs: atMs)
-    return timeWarpInsert(start, endMs: atMs, isOpen: false) != nil
-  }
-
-  /// Ends open spans at `endMs` (never before their start).
-  func timeWarpCloseSpans(ids: [Int64], endMs: Int64) {
-    _ = timeWarpUpdate(ids: ids, sql: Self.timeWarpCloseSQL, endMs: endMs)
-  }
-
-  /// Spans left open by a crash or forced quit are closed where they are.
-  func timeWarpCloseAbandonedSpans() {
-    onQueueSync {
-      guard (try? openIfNeeded()) != nil, let db else { return }
-      _ = sqlite3_exec(db, "UPDATE ts_tw_span SET is_open = 0 WHERE is_open = 1;", nil, nil, nil)
-    }
-  }
-
-  private func timeWarpInsert(_ start: TimeWarpSpanStart, endMs: Int64, isOpen: Bool) -> Int64? {
-    onQueueSync { () -> Int64? in
-      guard (try? openIfNeeded()) != nil, let db else { return nil }
-      return Self.timeWarpInsert(start, endMs: endMs, isOpen: isOpen, db: db, cache: Self.timeWarpValueCache)
-    }
-  }
-
-  private func timeWarpUpdate(ids: [Int64], sql: String, endMs: Int64) -> Set<Int64> {
-    guard !ids.isEmpty else { return [] }
-    return onQueueSync { () -> Set<Int64> in
-      guard (try? openIfNeeded()) != nil, let db else { return [] }
-      return Self.timeWarpUpdate(ids: ids, sql: sql, endMs: endMs, db: db)
-    }
   }
 
   static let timeWarpCloseSQL = "UPDATE ts_tw_span SET end_ms = MAX(start_ms, ?), is_open = 0 WHERE id = ? AND is_open = 1;"
@@ -129,7 +101,7 @@ extension DB {
   }
 
   /// The id of a stored string, inserting it if new. Runs on the writer queue.
-  private static func timeWarpValueId(domain: TimeWarpValueDomain, value: String, db: OpaquePointer, cache: TimeWarpValueCache) -> Int64? {
+  static func timeWarpValueId(domain: TimeWarpValueDomain, value: String, db: OpaquePointer, cache: TimeWarpValueCache) -> Int64? {
     if let cached = cache.id(domain: domain, value: value, db: db) { return cached }
     var insert: OpaquePointer?
     defer { sqlite3_finalize(insert) }

@@ -115,7 +115,7 @@ final class DB {
         let vaultOn = (StoragePaths.sharedObject(forKey: "settings.vaultEnabled") != nil)
             ? StoragePaths.sharedBool(forKey: "settings.vaultEnabled")
             : false
-        let unlocked = StoragePaths.sharedBool(forKey: "vault.isUnlocked")
+        let unlocked = VaultKeys.shared.isUnlocked
         // When vault is enabled & unlocked the caller should have already opened via SQLCipherBridge.
         // We defensively refuse plaintext open in that case to avoid accidental downgrade.
         if vaultOn && unlocked { throw NSError(domain: "TS.DB", code: -101, userInfo: [NSLocalizedDescriptionKey: "Encrypted vault active; use SQLCipherBridge.openWithUnwrappedKeySilently() first"]) }
@@ -148,6 +148,8 @@ final class DB {
     /// Opens the encrypted database with `key`. Throws (leaving the database closed) when
     /// SQLCipher is unavailable or the file cannot be read with this key and the vault settings.
     func openWithSqlcipher(key: Data) throws {
+        // On the database queue, like every other use of the connection.
+        try onQueueSync {
         try StoragePaths.withSecurityScope {
         // An open connection is reused only if it was keyed; never infer that from cipher_version.
         if db != nil {
@@ -189,12 +191,15 @@ final class DB {
         // After schema ensures at least one write, verify the on-disk header is no longer the plaintext SQLite magic.
         verifyEncryptedHeader()
         }
+        }
     }
 
+    /// Waits for the write in progress, so the connection is never closed under it.
     func close() {
+        reader.close()
+        onQueueSync {
         // A new connection can reuse the old handle's address; its string ids must not carry over.
         Self.timeWarpValueCache.removeAll()
-        reader.close()
         if let handle = db, sqlite3_close(handle) != SQLITE_OK {
             // Unfinalized statements keep the file open; close as soon as they are released.
             fputs("[DB] close deferred: \(String(cString: sqlite3_errmsg(handle)))\n", stderr)
@@ -202,6 +207,7 @@ final class DB {
         }
         db = nil
         isKeyed = false
+        }
     }
 
     // Log SQLCipher version if available; useful to verify encryption at runtime
@@ -303,10 +309,7 @@ final class DB {
         _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_audio_asset_started_at_ms ON ts_audio_asset(started_at_ms DESC);", nil, nil, nil)
         _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_audio_asset_source_kind ON ts_audio_asset(source_kind);", nil, nil, nil)
         _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_audio_asset_transcription_status ON ts_audio_asset(transcription_status);", nil, nil, nil)
-        _ = sqlite3_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_ts_embedding_identity ON ts_embedding(snapshot_id, provider, model);", nil, nil, nil)
-        _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_dim ON ts_embedding(dim);", nil, nil, nil)
-        _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_model ON ts_embedding(model);", nil, nil, nil)
-        _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_provider_model ON ts_embedding(provider, model);", nil, nil, nil)
+        // Embedding indexes are created in `migrateIfNeeded`, once older tables have every column.
     }
 
     // Best-effort on-disk header verification; if the first 16 bytes still show the plain SQLite header
@@ -447,10 +450,6 @@ final class DB {
         if !tableExists("ts_embedding") {
             let sql = "CREATE TABLE ts_embedding (snapshot_id INTEGER NOT NULL, dim INTEGER NOT NULL, vec BLOB NOT NULL, updated_at_ms INTEGER NOT NULL, provider TEXT NOT NULL DEFAULT 'apple-nl', model TEXT NOT NULL DEFAULT '');"
             _ = sqlite3_exec(db, sql, nil, nil, nil)
-            _ = sqlite3_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_ts_embedding_identity ON ts_embedding(snapshot_id, provider, model);", nil, nil, nil)
-            _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_dim ON ts_embedding(dim);", nil, nil, nil)
-            _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_model ON ts_embedding(model);", nil, nil, nil)
-            _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_provider_model ON ts_embedding(provider, model);", nil, nil, nil)
         }
         // Migrate existing ts_embedding to add provider column
         if tableExists("ts_embedding") && !columnExists("ts_embedding", column: "provider") {
@@ -459,12 +458,10 @@ final class DB {
         // Add model column if missing
         if tableExists("ts_embedding") && !columnExists("ts_embedding", column: "model") {
             _ = sqlite3_exec(db, "ALTER TABLE ts_embedding ADD COLUMN model TEXT NOT NULL DEFAULT '';", nil, nil, nil)
-            _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_model ON ts_embedding(model);", nil, nil, nil)
         }
         if tableExists("ts_embedding") {
             migrateEmbeddingIdentityIfNeeded(db: db)
-            _ = sqlite3_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_ts_embedding_identity ON ts_embedding(snapshot_id, provider, model);", nil, nil, nil)
-            _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_embedding_provider_model ON ts_embedding(provider, model);", nil, nil, nil)
+            Self.createEmbeddingIndexesIfNeeded(db: db)
         }
     }
 

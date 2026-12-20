@@ -20,7 +20,9 @@ final class VectorSearchEngine {
     private static let rankCacheTTL: TimeInterval = 60
     private static let rankCacheCapacity = 4
     private let rankCacheLock = NSLock()
-    private var rankCache: [(key: RankKey, ranked: [(id: Int64, score: Float)], createdAt: Date)] = []
+    /// `isComplete` is false for an approximate ranking, which only looked far enough for the
+    /// results asked for at the time; a later page needs it ranked again, further.
+    private var rankCache: [(key: RankKey, ranked: [(id: Int64, score: Float)], isComplete: Bool, createdAt: Date)] = []
 
     func searchResults(queryVector: [Float],
                        knownTokens: Int,
@@ -31,6 +33,7 @@ final class VectorSearchEngine {
                        endMs: Int64?,
                        captureKinds: [CaptureKind]?,
                        audioSourceKinds: [AudioSourceKind]?,
+                       includesContent: Bool = true,
                        limit: Int,
                        offset: Int) -> [SearchResult] {
         guard !queryVector.isEmpty, service.dim > 0 else { return [] }
@@ -51,7 +54,7 @@ final class VectorSearchEngine {
 
         var strategy = "cached"
         let ranked: [(id: Int64, score: Float)]
-        if let cached = cachedRanking(for: key) {
+        if let cached = cachedRanking(for: key, covering: limit + offset) {
             ranked = cached
         } else {
             let stats = (try? DB.shared.embeddingStats(requireDim: service.dim,
@@ -59,7 +62,7 @@ final class VectorSearchEngine {
                                                        requireModel: service.modelID)) ?? EmbeddingStats(count: 0, maxUpdatedAtMs: 0)
             guard stats.count > 0 else { return [] }
             (ranked, strategy) = rank(key: key, stats: stats, requested: limit + offset, maxCandidates: service.maxCandidates)
-            storeRanking(ranked, for: key)
+            storeRanking(ranked, isComplete: strategy != "ann", for: key)
             if UserDefaults.standard.bool(forKey: "settings.debugMode") {
                 let head = queryVector.prefix(8).map { String(format: "%.4f", $0) }.joined(separator: ", ")
                 print("[AI][Query] provider=\(service.providerID) model=\(service.modelID) dim=\(queryVector.count) tokens=\(knownTokens)/\(totalTokens) threshold=\(String(format: "%.2f", threshold)) corpus=\(stats.count) strategy=\(strategy) matches=\(ranked.count) head=[\(head)]")
@@ -70,6 +73,7 @@ final class VectorSearchEngine {
         let end = min(ranked.count, start + max(0, limit))
         guard start < end else { return [] }
         let page = (try? DB.shared.searchResults(snapshotIds: ranked[start..<end].map(\.id))) ?? []
+        guard includesContent else { return page }
         return (try? DB.shared.hydrateSearchResultContents(page)) ?? page
     }
 }
@@ -130,19 +134,19 @@ private extension VectorSearchEngine {
         return ranked
     }
 
-    func cachedRanking(for key: RankKey) -> [(id: Int64, score: Float)]? {
+    func cachedRanking(for key: RankKey, covering needed: Int) -> [(id: Int64, score: Float)]? {
         rankCacheLock.lock()
         defer { rankCacheLock.unlock() }
         let now = Date()
         rankCache.removeAll { now.timeIntervalSince($0.createdAt) > Self.rankCacheTTL }
-        return rankCache.first { $0.key == key }?.ranked
+        return rankCache.first { $0.key == key && ($0.isComplete || $0.ranked.count >= needed) }?.ranked
     }
 
-    func storeRanking(_ ranked: [(id: Int64, score: Float)], for key: RankKey) {
+    func storeRanking(_ ranked: [(id: Int64, score: Float)], isComplete: Bool, for key: RankKey) {
         rankCacheLock.lock()
         defer { rankCacheLock.unlock() }
         rankCache.removeAll { $0.key == key }
-        rankCache.insert((key, ranked, Date()), at: 0)
+        rankCache.insert((key, ranked, isComplete, Date()), at: 0)
         if rankCache.count > Self.rankCacheCapacity { rankCache.removeLast() }
     }
 }

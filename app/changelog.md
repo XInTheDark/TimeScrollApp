@@ -1,3 +1,71 @@
+# v2.5.0 - 2026-12-20
+
+This update redesigns search and expands Warp points to save your whole workspace, including every open window and its position.
+
+## New search
+
+Search now shows a list of results with a large preview beside it, grouped into one row per page, file, or window. Thumbnails crop to the words you searched for, and the preview highlights every match (click it or press Space to zoom in).
+
+- When a page has matches in several places, the row shows how many there are and expands when you click it. Press ← and → to step through all the snapshots behind a row.
+- Using **Show in Timeline** keeps your search active and marks the matches on the timeline. Press ⌘G and ⇧⌘G to jump between results, and Esc to go back to the list.
+- Pages, files, and windows recorded by Time Warp now appear in search when their name matches. You can turn this off in Settings ▸ Time Warp ("Show pages and files in search").
+- Sort results by Best match, Newest, or Oldest.
+- AI search is now a button at the end of the search field.
+- When many matches collapse into just a few rows, click **Load More** to keep searching further back.
+- Removed the "Group search results into sessions" setting, since the new layout replaces it.
+
+## Time Warp
+
+Warp points now save every open window along with its tabs, files, and position. Clicking a Warp point on the timeline that has saved windows opens the new Warp Points window, where you can tick what you want to reopen. When you want the layout back too, **Restore Windows…** shows a preview first and then puts your windows back where they were.
+
+- Adding a Warp point now opens a window with **Save** and **Discard** buttons. Clicking outside keeps the point, and pressing Esc discards it.
+- Apps without a page or file, like chat and notes apps, are now remembered by their window title (terminals and browsers are excluded).
+- Time Warp keeps recording while the vault is locked. Anything captured is encrypted and added once you unlock.
+- Time away from your Mac no longer counts. After 5 minutes without input, time stops adding up unless a video or call is keeping the display awake, and nothing is recorded on the lock screen or while the display is asleep.
+- You can now include Time Warp's page links, file paths, and window titles in MCP results. This is off by default; turn it on in Settings ▸ MCP.
+- Fix: Snapshots taken right after opening a page no longer offer the previous page.
+- Fix: Page titles now update once a page finishes loading.
+- Fix: Anything left open for more than 6 hours no longer drops out of Time Warp.
+- Fix: TimeScroll now tells you if another app already uses the Warp point shortcut, or if you press it while screen recording is off, instead of just beeping.
+
+## MCP
+
+Two new tools are available: `get_screen_at` tells an assistant what was on your screen at a given time, and `get_activity` summarizes a stretch of time, breaking down time per app, sessions, and (if you allow it) the pages and files you used.
+
+- Results now include a `timescroll://` link that opens TimeScroll at that moment.
+- Dates without a time zone now use your local time zone.
+- These changes need the MCP helper bundled with this version. If your MCP client still points to an older copy, update its path in Settings ▸ MCP.
+
+## Settings and interface
+
+- When an action fails, TimeScroll now tells you why instead of beeping. This covers deleting, copying, saving, or opening a snapshot, as well as opening Time Warp while the vault is locked (which now offers to unlock it).
+- Deleting a snapshot or a selection now asks for confirmation in a sheet attached to the window.
+- Cleaned up labels across Settings. "Skip near-duplicates" and "Adaptive sampling" moved from Storage to General ▸ Capture, and "Refresh timeline on new snapshot" is now "Show new snapshots as they are captured" under General ▸ Timeline.
+- Settings ▸ Security shows whether the vault is locked, with one button to lock or unlock it.
+- Settings ▸ Stats now uses a table layout.
+
+## Fixes
+
+- Fixed a crash in "Check for Updates" when a new version was found.
+- Setup now picks up permissions you grant in System Settings and offers to relaunch when Screen Recording needs it.
+- Fixed an issue where restarting capture, changing a display's resolution, or toggling the vault could overwrite part of the current minute's recording.
+- Moving your data to a new storage folder is now all-or-nothing, so a partial failure leaves everything in the original folder. If a failed move can't be rolled back, TimeScroll stays with the folder that still holds your history instead of opening empty in the new one.
+- Leftover unencrypted preview images are now encrypted when the vault is on, and Settings ▸ Security tells you if any older recordings are still stored unencrypted.
+- Quitting no longer hangs if another app is unresponsive.
+- While search results are open, the arrow keys and Delete no longer act on the timeline behind them.
+- Fixed AI search stopping after the first page on very large histories.
+- Fixed missing highlights for some words (such as "return" and "learn") when Fuzziness is set to Medium or High.
+- Screen recording now pauses while the screensaver is showing (audio keeps recording), fixing a bug where animated screensavers slowed to one frame every few seconds.
+
+## Performance
+
+- On large histories, AI search starts up much faster (especially with the vault on) and writes far less to disk while recording.
+- Lower CPU usage per captured frame.
+- Encrypting existing recordings, compacting old ones, and deleting individual snapshots are all much faster on large histories.
+- Recordings captured while the vault was locked are now added in the background after you unlock.
+
+---
+
 # 2.4.1 - 2026-11-15
 
 ## Fixes for Encrypted Vault

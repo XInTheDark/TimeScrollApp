@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 enum SnapshotImageSavePanel {
   static func save(image: NSImage, sourceURL: URL) {
     guard let access = VaultMediaAccess.token(for: sourceURL),
-          let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { NSSound.beep(); return }
+          let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { ActionFailureAlert.show(SnapshotActions.imageUnavailable); return }
     let panel = NSSavePanel()
     panel.title = "Save Image As"
     panel.canCreateDirectories = true

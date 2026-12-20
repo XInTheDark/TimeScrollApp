@@ -25,7 +25,7 @@ final class StorageMigrationManager {
         let d = UserDefaults.standard
         let vaultOn = (d.object(forKey: "settings.vaultEnabled") != nil) ? d.bool(forKey: "settings.vaultEnabled") : false
         // Moved rows must be rewritten through the encrypted database, which needs the key.
-        if moveExisting && vaultOn && !d.bool(forKey: "vault.isUnlocked") {
+        if moveExisting && vaultOn && !VaultKeys.shared.isUnlocked {
             VaultManager.shared.lastError = "Unlock the vault before moving your data to a new storage folder."
             onProgress?("Unlock the vault first")
             return
@@ -34,7 +34,13 @@ final class StorageMigrationManager {
         onProgress?("Preparing…")
         let wasCapturing = AppState.shared.isCapturing
         await AppState.shared.stopCaptureIfNeeded()
-        IngestQueue.shared.stop()
+        // Queued locked captures hold absolute paths in the old root; ingest them before the move
+        // so their rows are repointed with the rest.
+        if moveExisting { await Task.detached(priority: .userInitiated) { IngestQueue.shared.drainAll() }.value }
+        await IngestQueue.shared.stopAsync()
+        // Capture stopping ends Time Warp's spans on its own queue; let that write land before the
+        // database closes, or it would reopen the file while it is being moved.
+        _ = await TimeWarpRecorder.shared.stopForShutdown()
         SQLCipherBridge.shared.close()
 
         let fm = FileManager.default
@@ -55,32 +61,36 @@ final class StorageMigrationManager {
         }
 
         // Move/copy data
-        var transferComplete = true
+        var outcome = StorageTransfer.Outcome.moved
         if moveExisting {
             // Recorded first, so rows are repointed even if this move is interrupted.
             StorageRootRewrite.record(oldRoot: oldRoot.path, newRoot: newRoot.path)
             onProgress?("Moving data…")
-            transferComplete = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            outcome = await withCheckedContinuation { (cont: CheckedContinuation<StorageTransfer.Outcome, Never>) in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let moved = StoragePaths.withSecurityScope { () -> Bool in
-                        do {
-                            return try Self.transfer(from: oldRoot, to: newRoot)
-                        } catch {
-                            fputs("[StorageMigration] transfer failed: \(error.localizedDescription)\n", stderr)
-                            return false
-                        }
-                    }
-                    cont.resume(returning: moved)
+                    let result = StoragePaths.withSecurityScope { StorageTransfer.move(from: oldRoot, to: newRoot) }
+                    cont.resume(returning: result)
                 }
             }
         }
+        let transferComplete = outcome == .moved
+        let rolledBack = StoragePaths.withSecurityScope {
+            StorageTransfer.keepsOldRoot(outcome, oldRoot: oldRoot, newRoot: newRoot)
+        }
 
-        // Persist new location bookmark + display path
-        StoragePaths.setStorageFolder(newRoot)
+        if rolledBack {
+            // The database is in the old folder: keep using it, and owe no path rewrite.
+            StorageRootRewrite.discard(oldRoot: oldRoot.path, newRoot: newRoot.path)
+        } else {
+            // Persist new location bookmark + display path
+            StoragePaths.setStorageFolder(newRoot)
+        }
 
         // Optionally delete old location. Never delete data that failed to move, and in a
         // user-picked folder only remove TimeScroll's own entries, never the folder itself.
-        if deleteOld && !transferComplete {
+        if rolledBack {
+            // Nothing moved: the old folder is still the live one.
+        } else if deleteOld && !transferComplete {
             onProgress?("Some data could not be moved; the previous folder was kept.")
         } else if deleteOld {
             onProgress?("Cleaning up old location…")
@@ -106,7 +116,7 @@ final class StorageMigrationManager {
         if newAccessStarted { newRoot.stopAccessingSecurityScopedResource() }
 
         // Reopen DB and restart services
-        let unlocked = d.bool(forKey: "vault.isUnlocked")
+        let unlocked = VaultKeys.shared.isUnlocked
         // The vault manifest moved with the storage root; reload the cached public key from it.
         VaultKeys.shared.reloadPublicKey()
         var reopened = true
@@ -122,6 +132,12 @@ final class StorageMigrationManager {
         let rewritten = reopened && StorageRootRewrite.applyPending()
         if vaultOn && unlocked { IngestQueue.shared.startIngestIfNeeded() }
         if wasCapturing { await AppState.shared.startCaptureIfNeeded() }
+        if rolledBack {
+            VaultManager.shared.lastError = outcome == .partial
+                ? "Your data couldn't be moved, so the storage folder wasn't changed. Some recordings couldn't be put back and are still in the new folder."
+                : "Your data couldn't be moved, so the storage folder wasn't changed."
+            return
+        }
         if moveExisting && (!rewritten || !Self.recentMediaResolves()) {
             VaultManager.shared.lastError = "Your data was moved, but some recordings could not be found at the new location yet. TimeScroll will retry the next time the vault is unlocked."
         }
@@ -136,63 +152,6 @@ final class StorageMigrationManager {
             paths.filter { FileManager.default.fileExists(atPath: $0) }.count
         }
         return paths.isEmpty || existing * 2 >= paths.count
-    }
-
-    // MARK: - Private helpers
-    /// Moves the old root's data into `newRoot`, preserving names. Only TimeScroll's own entries
-    /// move out of a user-picked folder (see `StoragePaths.storageEntries`). Anything already at
-    /// a destination name is set aside rather than deleted. Returns false if any entry failed.
-    @discardableResult
-    nonisolated static func transfer(from oldRoot: URL, to newRoot: URL) throws -> Bool {
-        let fm = FileManager.default
-        var allMoved = true
-        for src in StoragePaths.storageEntries(in: oldRoot) {
-            let dst = newRoot.appendingPathComponent(src.lastPathComponent)
-            guard fm.fileExists(atPath: src.path), normalizedPath(of: src) != normalizedPath(of: dst) else { continue }
-            do {
-                if fm.fileExists(atPath: dst.path) { try setAside(dst) }
-                _ = try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-                do {
-                    try fm.moveItem(at: src, to: dst)
-                } catch {
-                    // Cross-volume move or other issue: copy, then remove the source only once
-                    // the copy is complete.
-                    try copyItem(src: src, dst: dst)
-                    _ = try? fm.removeItem(at: src)
-                }
-            } catch {
-                fputs("[StorageMigration] could not move \(src.lastPathComponent): \(error.localizedDescription)\n", stderr)
-                allMoved = false
-            }
-        }
-        return allMoved
-    }
-
-    /// Renames an existing destination entry so a move never overwrites data already there.
-    nonisolated private static func setAside(_ url: URL) throws {
-        let stamp = Int(Date().timeIntervalSince1970)
-        let aside = url.deletingLastPathComponent()
-            .appendingPathComponent("\(url.lastPathComponent).replaced-\(stamp)")
-        try FileManager.default.moveItem(at: url, to: aside)
-    }
-
-    nonisolated private static func copyItem(src: URL, dst: URL) throws {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: src.path, isDirectory: &isDir), isDir.boolValue {
-            try fm.createDirectory(at: dst, withIntermediateDirectories: true)
-            let items = try fm.contentsOfDirectory(at: src, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
-            for i in items {
-                try copyItem(src: i, dst: dst.appendingPathComponent(i.lastPathComponent))
-            }
-        } else {
-            let parent = dst.deletingLastPathComponent()
-            if !fm.fileExists(atPath: parent.path) { try fm.createDirectory(at: parent, withIntermediateDirectories: true) }
-            let tmp = dst.appendingPathExtension("tmp")
-            if fm.fileExists(atPath: tmp.path) { _ = try? fm.removeItem(at: tmp) }
-            try fm.copyItem(at: src, to: tmp)
-            let _ = try fm.replaceItemAt(dst, withItemAt: tmp)
-        }
     }
 
     nonisolated private static func normalizedPath(of url: URL) -> String {

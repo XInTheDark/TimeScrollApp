@@ -95,8 +95,7 @@ enum DemoSeeder {
 
   private static func storeSummaries(_ summaries: [DemoManifest.Summary], now: Date, calendar: Calendar) throws {
     for summary in summaries {
-      guard let preset = TimelineRangePreset.demoPreset(named: summary.range),
-            let range = preset.range(now: now, calendar: calendar) else { continue }
+      guard let range = DemoSchedule.summaryRange(named: summary.range, now: now, calendar: calendar) else { continue }
       let stored = StoredRangeSummary(startMs: range.fromMs, endMs: range.toMs, model: DemoMode.summaryModels[0],
                                       promptVersion: SummaryPrompt.version, text: summary.text,
                                       createdAtMs: Int64(now.timeIntervalSince1970 * 1000))
@@ -105,16 +104,6 @@ enum DemoSeeder {
         guard let db = DB.shared.db else { return }
         _ = try DB.storeRangeSummary(stored, expectedInvalidations: DB.summaryInvalidationCount(db: db), db: db)
       }
-    }
-  }
-}
-
-extension TimelineRangePreset {
-  static func demoPreset(named name: String) -> TimelineRangePreset? {
-    switch name {
-    case "yesterday": return .yesterday
-    case "lastWeek": return .lastWeek
-    default: return nil
     }
   }
 }

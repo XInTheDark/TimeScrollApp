@@ -14,10 +14,7 @@ struct TimelineStripVisibility {
     Binding(
       get: { value.wrappedValue },
       set: { enabled in
-        guard allows(visible: enabled, otherVisible: otherVisible()) else {
-          NSSound.beep()
-          return
-        }
+        guard allows(visible: enabled, otherVisible: otherVisible()) else { return }
         value.wrappedValue = enabled
       })
   }

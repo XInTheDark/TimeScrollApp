@@ -25,14 +25,25 @@ final class CaptureManager: NSObject {
     private var privateBrowserObserver: PrivateBrowserObserver?
     private var isRefreshingExclusions = false
     private var needsAnotherExclusionRefresh = false
-    private let onSnapshot: (URL) -> Void
+    private let onSnapshot: (URL, Int64) -> Void
 
-    init(onSnapshot: @escaping (URL) -> Void) {
+    init(onSnapshot: @escaping (URL, Int64) -> Void) {
         self.onSnapshot = onSnapshot
         super.init()
     }
 
+    /// Starts one stream per display. All or nothing: if any stream fails to start, those already
+    /// running are stopped, so capture never continues while the app reports it as off.
     func start() async throws {
+        do {
+            try await startStreams()
+        } catch {
+            await stop()
+            throw error
+        }
+    }
+
+    private func startStreams() async throws {
         let content = try await shareableContent()
 
         // Determine which displays to capture based on settings (background-safe via UserDefaults)

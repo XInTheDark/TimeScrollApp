@@ -219,12 +219,6 @@ struct SearchPane: View {
                     .font(.headline)
 
                 Spacer()
-
-                if let release = mobileCLIPRelease {
-                    Text("Release \(release.tagName)")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
             }
 
             LabeledContent("Model") {
@@ -242,10 +236,6 @@ struct SearchPane: View {
 
             Toggle("Blend extracted text into multimodal embeddings", isOn: $settings.multimodalIncludeExtractedText)
                 .toggleStyle(.switch)
-
-            Text("Assets are pulled from the latest release in XInTheDark/MobileCLIP2-coreml.")
-                .font(.footnote)
-                .foregroundColor(.secondary)
         }
         .settingsInsetCard()
     }

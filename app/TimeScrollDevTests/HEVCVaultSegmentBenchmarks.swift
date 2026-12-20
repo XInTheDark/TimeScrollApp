@@ -88,18 +88,20 @@ struct HEVCVaultSegmentBenchmarks {
     let start: Int64 = 1_800_000_000_000 - (1_800_000_000_000 % 60_000) + Int64(segment) * 60_000
     let frames = (0..<Self.framesPerSegment).map { Self.frame(segment: segment, index: $0) }
     let cpuBefore = Self.cpuMs()
+    var segmentURL: URL?
     for (i, pb) in frames.enumerated() {
-      store.append(pixelBuffer: pb, timestampMs: start + Int64(i) * 5_000 + 200, encrypt: memory)
+      segmentURL = store.append(pixelBuffer: pb, timestampMs: start + Int64(i) * 5_000 + 200, encrypt: memory)
       _ = store.unsavedSegmentCount
       Thread.sleep(forTimeInterval: 0.1)
     }
     let closeStart = DispatchTime.now().uptimeNanoseconds
     store.shutdown(timeout: 30)
     var diskBytes = 0.0
-    let sealedURL = store.urlFor(timestampMs: start, encrypt: true)
+    let written = try #require(segmentURL)
+    let sealedURL = written.deletingPathExtension().appendingPathExtension("tse")
     if !memory {
       // The previous vault path: read the finished plaintext movie back, seal, write, verify, delete.
-      let mov = store.urlFor(timestampMs: start, encrypt: false)
+      let mov = written
       let data = try Data(contentsOf: mov, options: [.mappedIfSafe])
       diskBytes += Double(data.count)
       let blob = try Self.seal(data)

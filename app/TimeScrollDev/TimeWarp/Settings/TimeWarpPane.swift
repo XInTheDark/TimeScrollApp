@@ -7,6 +7,8 @@ struct TimeWarpPane: View {
   @AppStorage(TimeWarpSettings.enabledKey) private var isEnabled = true
   @AppStorage(TimeWarpSettings.recordsOpenItemsKey) private var recordsOpenItems = false
   @AppStorage(TimeWarpSettings.warpPointShortcutKey) private var warpPointShortcut = true
+  @AppStorage(TimeWarpSettings.searchKey) private var isSearchable = true
+  @ObservedObject private var warpPoints = TimeWarpPointController.shared
   @StateObject private var automation = TimeWarpAutomationModel()
   @State private var accessibilityGranted = Permissions.isAccessibilityGranted()
 
@@ -14,7 +16,7 @@ struct TimeWarpPane: View {
     SettingsPaneScrollView {
       SettingsSectionCard(
         title: "Time Warp",
-        subtitle: "Reopen the pages, files and folders you were using at any time on your timeline."
+        subtitle: "Reopen the pages, files and windows you were using at any time on your timeline."
       ) {
         Toggle("Record Time Warp", isOn: notifying($isEnabled))
         if isEnabled && !accessibilityGranted {
@@ -27,12 +29,17 @@ struct TimeWarpPane: View {
         Divider()
         VStack(alignment: .leading, spacing: 4) {
           Toggle("Record everything that’s open", isOn: notifying($recordsOpenItems))
-          Text("Also records tabs and documents open in the background, not just the one in front.")
+          Text("Also records tabs and windows open in the background, not just the one in front.")
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
+        Toggle("Show pages and files in search", isOn: notifying($isSearchable))
         Toggle("Add Warp points with ⌃⌥⌘W", isOn: notifying($warpPointShortcut))
+        if warpPoints.isShortcutTaken {
+          Label("Another app is using ⌃⌥⌘W.", systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.orange)
+        }
         if !settings.vaultEnabled {
           Text("Time Warp records are kept unencrypted while the vault is off.")
             .font(.subheadline)

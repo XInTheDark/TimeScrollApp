@@ -1,14 +1,15 @@
 import AppKit
 import ApplicationServices
-import CoreGraphics
 import Foundation
 
 /// Records Time Warp context while it is on and screen capture runs. Everything happens on one
 /// utility queue, separate from capture: a failure here only loses context. Reads are driven by
 /// events (see `TimeWarpFocusObserver`), with two cheap backstops: a re-read when capture saves a
-/// snapshot and the last read is over 30 s old (navigation that fired no notification). Spans are
-/// written when they start and get their end when they close; after a crash, the one in progress
-/// keeps no time.
+/// snapshot and the last read is over 30 s old (navigation that fired no notification), and a look
+/// every few minutes whether the user has left. Spans are written when they start and get their end
+/// when they close; after a crash, the one in progress keeps no time.
+///
+/// This file is the lifecycle; the `+Events`, `+Reading` and `+WarpPoints` files do the work.
 final class TimeWarpRecorder: @unchecked Sendable {
   static let shared = TimeWarpRecorder()
 
@@ -16,27 +17,29 @@ final class TimeWarpRecorder: @unchecked Sendable {
   /// Open items of an app are read on activation and deactivation, and at most this often otherwise.
   static let openItemsInterval: TimeInterval = 5 * 60
   static let openItemsMinimumGap: TimeInterval = 10
-  /// Input idle longer than this is cut from the end of spans.
-  static let idleThreshold: TimeInterval = 5 * 60
   static let loadRetryDelay: TimeInterval = 1
 
-  private let queue = DispatchQueue(label: "TimeScroll.TimeWarp.Recorder", qos: .utility)
-  private let store: TimeWarpSpanStore
+  let queue = DispatchQueue(label: "TimeScroll.TimeWarp.Recorder", qos: .utility)
+  let store: TimeWarpSpanStore
+  private let isAccessibilityTrusted: () -> Bool
 
   // State below is touched only on `queue`.
-  private var tracker = TimeWarpSpanTracker()
-  private let frontReader = TimeWarpFrontReader()
-  private let openReader = TimeWarpOpenItemsReader()
-  private var debounce = TimeWarpDebounce()
-  private var readTimer: DispatchSourceTimer?
-  private var running = false
-  private var screenAvailable = true
-  private var lastReadAt: TimeInterval = 0
-  private var lastOpenReadAt: [String: TimeInterval] = [:]
+  var tracker = TimeWarpSpanTracker()
+  let frontReader = TimeWarpFrontReader()
+  let openReader = TimeWarpOpenItemsReader()
+  var presence: TimeWarpPresence
+  var scheduler: TimeWarpReadScheduler?
+  var awayTimer: DispatchSourceTimer?
+  /// The front spans were ended because the user left; the next sign of them reads again.
+  var isAway = false
+  var running = false
+  var lastReadAt: TimeInterval = 0
+  var lastReadMs: Int64 = 0
+  var lastOpenReadAt: [String: TimeInterval] = [:]
   /// One retry per burst of events: a page that never gets an address must not be read forever.
-  private var loadRetryUsed = false
-  private var recordsOpenItems = false
-  private var appleEventsAllowed: [String: Bool] = [:]
+  var loadRetryUsed = false
+  var recordsOpenItems = false
+  var appleEventsAllowed: [String: Bool] = [:]
 
   // Main thread only.
   private var observer: TimeWarpFocusObserver?
@@ -44,8 +47,12 @@ final class TimeWarpRecorder: @unchecked Sendable {
   private var settingsToken: NSObjectProtocol?
   private var accessibilityToken: NSObjectProtocol?
 
-  init(store: TimeWarpSpanStore = DB.shared) {
+  init(store: TimeWarpSpanStore = TimeWarpDeferredStore(),
+       isAccessibilityTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
+       system: TimeWarpSystemState = .live) {
     self.store = store
+    self.isAccessibilityTrusted = isAccessibilityTrusted
+    presence = TimeWarpPresence(system: system)
   }
 
   // MARK: Lifecycle (main thread)
@@ -70,12 +77,13 @@ final class TimeWarpRecorder: @unchecked Sendable {
   /// Starts or stops recording to match the settings, capture and the Accessibility grant.
   func refresh() {
     dispatchPrecondition(condition: .onQueue(.main))
-    let shouldRun = captureRunning && TimeWarpSettings.isEnabled() && AXIsProcessTrusted()
+    let shouldRun = captureRunning && TimeWarpSettings.isEnabled() && isAccessibilityTrusted()
     if shouldRun {
       if observer == nil {
+        let generation = advanceGeneration()
         let made = TimeWarpFocusObserver { [weak self] event in self?.handle(event) }
         observer = made
-        queue.async { self.begin() }
+        queue.async { self.begin(generation: generation) }
         made.start()
       } else {
         queue.async { self.applySettings() }
@@ -83,16 +91,28 @@ final class TimeWarpRecorder: @unchecked Sendable {
     } else if let observer {
       observer.stop()
       self.observer = nil
+      _ = advanceGeneration()
       queue.async { self.end() }
     }
   }
 
-  /// Ends every span before the app quits.
-  func stopNow() {
-    dispatchPrecondition(condition: .onQueue(.main))
+  /// Ends every span before the app quits without blocking the main thread. If an Apple Event
+  /// read is stalled on an unresponsive app, this stops scanning further apps and gives up after
+  /// `timeout` so quit never hangs; abandoned spans are closed on the next launch.
+  @MainActor
+  @discardableResult
+  func stopForShutdown(timeout: TimeInterval = 1.5) async -> Bool {
     observer?.stop()
     observer = nil
-    queue.sync { self.end() }
+    _ = advanceGeneration()
+    return await AsyncQueueWaiter.run(on: queue, timeout: timeout) {
+      self.end()
+    }
+  }
+
+  /// The vault was unlocked: write what was kept while it was locked.
+  func databaseBecameAvailable() {
+    queue.async { self.store.timeWarpFlush() }
   }
 
   /// Whether Warp points can be added now. Readable from any thread without waiting for a read.
@@ -104,6 +124,8 @@ final class TimeWarpRecorder: @unchecked Sendable {
 
   private let runningLock = NSLock()
   private var runningFlag = false
+  private var lifecycleGeneration: UInt64 = 0
+  private var activeGeneration: UInt64 = 0
 
   private func setRunningFlag(_ value: Bool) {
     runningLock.lock()
@@ -111,54 +133,49 @@ final class TimeWarpRecorder: @unchecked Sendable {
     runningLock.unlock()
   }
 
-  /// The excluded apps changed: their spans end now.
-  func exclusionsChanged() {
-    queue.async {
-      guard self.running else { return }
-      self.closeExcludedSpans(endMs: Self.nowMs())
-    }
+  private func advanceGeneration() -> UInt64 {
+    runningLock.lock()
+    defer { runningLock.unlock() }
+    lifecycleGeneration &+= 1
+    return lifecycleGeneration
   }
 
-  /// Capture saved a snapshot; a cheap moment to catch up on missed changes.
-  func snapshotCaptured() {
-    queue.async {
-      guard self.running else { return }
-      if ProcessInfo.processInfo.systemUptime - self.lastReadAt > Self.reconcileAfter { self.readFront() }
-    }
+  private func isGenerationCurrent(_ generation: UInt64) -> Bool {
+    runningLock.lock()
+    defer { runningLock.unlock() }
+    return lifecycleGeneration == generation
   }
 
-  /// Records a note at `atMs`, the moment the user asked for it.
-  func addWarpPoint(note: String, atMs: Int64, appBundleId: String?) {
-    let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-    queue.async {
-      guard self.running else { return }
-      let item = TimeWarpItem(kind: .warpPoint, value: String(trimmed.prefix(500)))
-      self.store.timeWarpRecordEvent(item, appBundleId: appBundleId, atMs: atMs)
-      DispatchQueue.main.async { NotificationCenter.default.post(name: TimeWarpSettings.warpPointAddedNotification, object: nil) }
-    }
-  }
+  /// False once a stop or restart has been asked for, so long reads give up early.
+  var isCurrent: Bool { isGenerationCurrent(activeGeneration) }
 
-  // MARK: Recording (queue)
+  // MARK: Start and stop (queue)
 
-  private func begin() {
-    guard !running else { return }
+  private func begin(generation: UInt64) {
+    guard !running, isGenerationCurrent(generation) else { return }
+    activeGeneration = generation
     running = true
     setRunningFlag(true)
-    screenAvailable = true
+    presence.resume()
+    isAway = false
+    scheduler = TimeWarpReadScheduler(queue: queue) { [weak self] changedAt in
+      self?.readFront(changedAtMs: Self.wallMs(uptime: changedAt))
+    }
     store.timeWarpCloseAbandonedSpans()
+    guard isCurrent else { return }
     applySettings()
+    guard isCurrent else { return }
     readFront()
   }
 
   private func end() {
     guard running else { return }
-    apply(tracker.stopAll(endMs: idleAdjustedEndMs()))
+    apply(tracker.stopAll(endMs: presentEndMs()))
     running = false
     setRunningFlag(false)
     recordsOpenItems = false
-    readTimer?.cancel()
-    readTimer = nil
-    debounce = TimeWarpDebounce()
+    scheduler = nil
+    cancelAwayCheck()
     lastOpenReadAt.removeAll()
     frontReader.iTermFolder = nil
     frontReader.forgetWindows()
@@ -166,7 +183,7 @@ final class TimeWarpRecorder: @unchecked Sendable {
   }
 
   private func applySettings() {
-    guard running else { return }
+    guard running, isCurrent else { return }
     let recordsOpen = TimeWarpSettings.recordsOpenItems()
     appleEventsAllowed.removeAll()
     if recordsOpen != recordsOpenItems {
@@ -183,123 +200,5 @@ final class TimeWarpRecorder: @unchecked Sendable {
       guard let self, self.isAppleEventsAllowed(TimeWarpBrowserCatalog.iTermBundleId) else { return nil }
       return self.openReader.iTermFolder(pid: pid)
     } : nil
-  }
-
-  private func handle(_ event: TimeWarpFocusEvent) {
-    queue.async {
-      guard self.running else { return }
-      switch event {
-      case let .appActivated(_, bundleId), let .appDeactivated(_, bundleId):
-        self.scheduleRead()
-        if self.recordsOpenItems { self.readOpenItems(bundleId: bundleId, force: true) }
-      case let .appTerminated(bundleId):
-        self.apply(self.tracker.closeOpenItems(appBundleId: bundleId, endMs: Self.nowMs()))
-        self.lastOpenReadAt[bundleId] = nil
-        self.scheduleRead()
-      case .windowChanged:
-        self.scheduleRead()
-      case .screenUnavailable:
-        self.screenAvailable = false
-        // Open items end too: a span must not stretch across a sleep longer than the span limit.
-        self.apply(self.tracker.stopAll(endMs: self.idleAdjustedEndMs()))
-        self.lastOpenReadAt.removeAll()
-      case .screenAvailable:
-        guard !self.screenAvailable else { return }
-        self.screenAvailable = true
-        self.scheduleRead()
-        if self.recordsOpenItems { self.readAllOpenItems() }
-      }
-    }
-  }
-
-  private func scheduleRead() {
-    loadRetryUsed = false
-    let now = ProcessInfo.processInfo.systemUptime
-    let due = debounce.note(at: now)
-    readTimer?.cancel()
-    let timer = DispatchSource.makeTimerSource(queue: queue)
-    timer.schedule(deadline: .now() + max(0, due - now), leeway: .milliseconds(50))
-    timer.setEventHandler { [weak self] in
-      guard let self else { return }
-      self.readTimer = nil
-      if self.debounce.fire(at: ProcessInfo.processInfo.systemUptime) { self.readFront() }
-    }
-    timer.resume()
-    readTimer = timer
-  }
-
-  private func readFront() {
-    guard running, screenAvailable else { return }
-    lastReadAt = ProcessInfo.processInfo.systemUptime
-    let pid = AppActivityTracker.shared.currentProcessIdentifier
-    let ownPid = ProcessInfo.processInfo.processIdentifier
-    guard pid > 0, pid != ownPid, let bundleId = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else {
-      apply(tracker.pauseFront(endMs: idleAdjustedEndMs()))
-      return
-    }
-    let observation = frontReader.read(pid: pid, bundleId: bundleId, excluded: TimeWarpSettings.excludedBundleIds())
-    if observation.isBlocked {
-      apply(tracker.pauseFront(endMs: idleAdjustedEndMs()))
-      return
-    }
-    apply(tracker.observeFront(appBundleId: bundleId, item: observation.item, nowMs: Self.nowMs(), endMs: idleAdjustedEndMs()))
-    // A page still loading has no address yet; look once more shortly.
-    if observation.item == nil, TimeWarpBrowserCatalog.browser(forBundleId: bundleId) != nil, !loadRetryUsed {
-      loadRetryUsed = true
-      queue.asyncAfter(deadline: .now() + Self.loadRetryDelay) { [weak self] in self?.readFront() }
-    }
-    if recordsOpenItems { readOpenItems(bundleId: bundleId, force: false) }
-  }
-
-  private func readOpenItems(bundleId: String, force: Bool) {
-    guard running, screenAvailable,
-          let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first,
-          app.activationPolicy == .regular, bundleId != Bundle.main.bundleIdentifier else { return }
-    let now = ProcessInfo.processInfo.systemUptime
-    let gap = force ? Self.openItemsMinimumGap : Self.openItemsInterval
-    if let last = lastOpenReadAt[bundleId], now - last < gap { return }
-    lastOpenReadAt[bundleId] = now
-    guard let items = openReader.read(pid: app.processIdentifier, bundleId: bundleId,
-                                      excluded: TimeWarpSettings.excludedBundleIds(),
-                                      appleEventsAllowed: isAppleEventsAllowed(bundleId)) else { return }
-    apply(tracker.replaceOpenItems(appBundleId: bundleId, items: items, nowMs: Self.nowMs()))
-  }
-
-  private func readAllOpenItems() {
-    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
-      if let bundleId = app.bundleIdentifier { readOpenItems(bundleId: bundleId, force: true) }
-    }
-  }
-
-  private func isAppleEventsAllowed(_ bundleId: String) -> Bool {
-    guard TimeWarpAppleEvents.supportedBundleIds.contains(bundleId) else { return false }
-    if let known = appleEventsAllowed[bundleId] { return known }
-    let allowed = TimeWarpAppleEvents.permission(bundleId: bundleId, askUser: false) == .allowed
-    appleEventsAllowed[bundleId] = allowed
-    return allowed
-  }
-
-  private func closeExcludedSpans(endMs: Int64) {
-    apply(tracker.closeApps(TimeWarpSettings.excludedBundleIds(), endMs: endMs))
-  }
-
-  private func apply(_ actions: [TimeWarpSpanTracker.Action]) {
-    guard !actions.isEmpty else { return }
-    TimeWarpSpanWriter.apply(actions, to: &tracker, store: store)
-  }
-
-  // MARK: Time
-
-  static func nowMs() -> Int64 {
-    Int64(Date().timeIntervalSince1970 * 1000)
-  }
-
-  /// Now, or the last input if the user has been away longer than `idleThreshold`.
-  private func idleAdjustedEndMs() -> Int64 {
-    let anyInput = CGEventType(rawValue: ~0)!
-    let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anyInput)
-    let now = Self.nowMs()
-    guard idle.isFinite, idle > Self.idleThreshold else { return now }
-    return now - Int64(idle * 1000)
   }
 }

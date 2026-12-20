@@ -1,17 +1,39 @@
 import Foundation
 
-/// Helper side of the MCP bridge: sends a search to the running TimeScroll app, launching it
+/// Helper side of the MCP bridge: sends a request to the running TimeScroll app, launching it
 /// in the background first if needed.
 enum MCPBridgeClient {
     private static let launchWaitSeconds: Double = 20
-    private static let responseTimeoutSeconds = 120
+    /// How long the app may take to answer. The first activity summary over weeks of history
+    /// that were never summarized is the slow case.
+    private static let responseTimeoutSeconds = 180
 
     static func search(_ request: MCPBridge.SearchRequest) throws -> MCPBridge.SearchResponse {
+        try checked(exchange(request), kind: nil)
+    }
+
+    /// Sends a request of `kind` and returns its reply. Throws the reply's error, or a message
+    /// to update TimeScroll when the running app is too old to know this kind of request.
+    static func send<Request: Codable, Reply: MCPBridgeReply>(kind: String, _ request: Request) throws -> Reply {
+        try checked(exchange(MCPBridge.Envelope(kind: kind, payload: request)), kind: kind)
+    }
+
+    private static func exchange<Message: Encodable, Reply: Decodable>(_ message: Message) throws -> Reply {
         let fd = try connectLaunchingAppIfNeeded()
         defer { close(fd) }
         MCPBridge.setTimeouts(fd, seconds: responseTimeoutSeconds)
-        try MCPBridge.writeMessage(request, to: fd)
-        return try MCPBridge.readMessage(MCPBridge.SearchResponse.self, from: fd)
+        try MCPBridge.writeMessage(message, to: fd)
+        return try MCPBridge.readMessage(Reply.self, from: fd)
+    }
+
+    private static func checked<Reply: MCPBridgeReply>(_ reply: Reply, kind: String?) throws -> Reply {
+        guard reply.kind == kind else {
+            throw NSError(domain: "TS.MCPBridge", code: 21, userInfo: [NSLocalizedDescriptionKey: "The running TimeScroll app is older than this MCP helper and does not have this tool. Update TimeScroll, then try again."])
+        }
+        if let message = reply.error {
+            throw NSError(domain: "TS.MCPBridge", code: 20, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        return reply
     }
 
     private static func connectLaunchingAppIfNeeded() throws -> Int32 {

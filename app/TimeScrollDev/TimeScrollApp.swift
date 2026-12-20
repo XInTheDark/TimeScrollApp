@@ -21,6 +21,7 @@ struct TimeScrollApp: App {
             "ui.timeline.showSessions": true,
             "ui.timeline.height": 116.0
         ])
+        guard !TestHostEnvironment.isRunningUnitTests else { return }
         // Ensure App Group defaults are ready before any StoragePaths usage
         StoragePaths.syncSharedDefaultsFromStandard()
         
@@ -54,8 +55,15 @@ struct TimeScrollApp: App {
     }
     var body: some Scene {
         Window("TimeScroll", id: "main") {
-            ContentView()
-                .environmentObject(SettingsStore.shared)
+            if TestHostEnvironment.isRunningUnitTests {
+                EmptyView()
+            } else {
+                ContentView()
+                    .environmentObject(SettingsStore.shared)
+                    // SwiftUI delivers a link to the scene when it has one; the app delegate
+                    // gets it otherwise. The handler treats a repeat as the same request.
+                    .onOpenURL { url in Task { await DeepLinkHandler.shared.open(url) } }
+            }
         }
         .commands {
             TimelineCommands()

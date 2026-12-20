@@ -5,6 +5,8 @@ enum CaptureSourceStatus: Equatable {
   case starting
   case running
   case pausedForVault
+  /// Screen only: its streams are stopped while a screensaver shows.
+  case pausedForScreenSaver
   case failed(String)
 
   var isRunning: Bool {

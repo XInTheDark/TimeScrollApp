@@ -7,7 +7,8 @@ enum FrontWindowTitleReader {
     private static let timeoutSeconds: Float = 0.1
 
     static func title(forProcess pid: pid_t) -> String? {
-        guard pid > 0, AXIsProcessTrusted() else { return nil }
+        // Our own process would answer in-process on the calling (background) thread and run AppKit there.
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier, AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeoutSeconds)
         var window: CFTypeRef?

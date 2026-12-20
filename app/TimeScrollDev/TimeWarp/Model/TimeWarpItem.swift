@@ -1,11 +1,13 @@
 import Foundation
 
 /// What a Time Warp record points at.
-enum TimeWarpItemKind: String, CaseIterable, Sendable {
+enum TimeWarpItemKind: String, CaseIterable, Codable, Sendable {
   case page
   case document
   case folder
   case app
+  /// A window known only by its title: the app reports no page or file.
+  case window
   case warpPoint
 
   /// The namespace its value is stored under; documents and folders share file paths.
@@ -14,13 +16,14 @@ enum TimeWarpItemKind: String, CaseIterable, Sendable {
     case .page: return .url
     case .document, .folder: return .path
     case .app: return .app
+    case .window: return .window
     case .warpPoint: return .note
     }
   }
 }
 
 /// How an item was recorded.
-enum TimeWarpSource: String, Sendable {
+enum TimeWarpSource: String, Codable, Sendable {
   /// It was in the frontmost window.
   case front
   /// It was open, for example a background tab or another document window.
@@ -31,13 +34,13 @@ enum TimeWarpSource: String, Sendable {
 
 /// Namespaces of stored strings, so the same text in different roles stays separate.
 enum TimeWarpValueDomain: String, Sendable {
-  case url, path, app, title, note
+  case url, path, app, title, note, window
 }
 
-/// One thing Time Warp can record: a page, file, folder, app or note.
-struct TimeWarpItem: Hashable, Sendable {
+/// One thing Time Warp can record: a page, file, folder, window, app or note.
+struct TimeWarpItem: Hashable, Codable, Sendable {
   let kind: TimeWarpItemKind
-  /// URL string, file path, bundle id or note text.
+  /// URL string, file path, bundle id, window title or note text.
   let value: String
   /// Page or window title. Not part of the item's identity: titles change while the item stays.
   var title: String?

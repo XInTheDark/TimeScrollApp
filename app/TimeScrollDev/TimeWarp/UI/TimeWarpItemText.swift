@@ -20,6 +20,9 @@ struct TimeWarpItemText: Equatable {
       let name = (item.value as NSString).lastPathComponent
       title = item.kind == .document ? (item.title ?? name) : name
       subtitle = Self.abbreviated((item.value as NSString).deletingLastPathComponent, home: homeDirectory)
+    case .window:
+      title = item.value
+      subtitle = item.appBundleId.map { appName($0) ?? $0 }
     case .app:
       title = appName(item.value) ?? item.value
       subtitle = nil

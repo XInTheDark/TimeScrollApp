@@ -430,26 +430,8 @@ struct SnapshotStageView: View {
                 isVideo = hdr.mime.hasPrefix("video/")
             }
         }
-        let unlocked = UserDefaults.standard.bool(forKey: "vault.isUnlocked")
-
         func attemptLoad() -> NSImage? {
-            if ext == "tse" {
-                // Decide by cleartext header mime
-                if let hdr = try? FileCrypter.shared.peekTSEHeader(at: url) {
-                    if hdr.mime.hasPrefix("video/") {
-                        return HEVCFrameExtractor.image(forPath: url, startedAtMs: s.startedAtMs, format: "hevc")
-                    } else if hdr.mime.hasPrefix("image/"), unlocked,
-                              let (_, data) = try? FileCrypter.shared.decryptTSE(at: url) {
-                        return NSImage(data: data)
-                    } else {
-                        return nil
-                    }
-                }
-            }
-            if ["mov","mp4"].contains(ext) {
-                return HEVCFrameExtractor.image(forPath: url, startedAtMs: s.startedAtMs, format: "hevc")
-            }
-            return NSImage(contentsOf: url)
+            SnapshotFrameImage.load(path: s.path, startedAtMs: s.startedAtMs)
         }
 
         // Delay the spinner by 0.2s to avoid flicker for very fast loads
@@ -494,21 +476,16 @@ struct SnapshotStageView: View {
         if let id = model.selected?.id { SnapshotActions.copyText(snapshotId: id) }
     }
     private func saveCurrent() {
-        guard !isLoading, let image = nsImage, let selected = model.selected else { NSSound.beep(); return }
+        guard !isLoading, let image = nsImage, let selected = model.selected else {
+            ActionFailureAlert.show(SnapshotActions.imageUnavailable)
+            return
+        }
         SnapshotImageSavePanel.save(image: image, sourceURL: URL(fileURLWithPath: selected.path))
     }
     private func revealCurrent() { if let p = model.selected?.path { SnapshotActions.revealInFinder(URL(fileURLWithPath: p)) } }
     private func confirmAndDeleteCurrent() {
         guard let meta = model.selected else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Delete Snapshot?"
-        alert.informativeText = "This will permanently delete the selected snapshot from disk and remove it from the timeline."
-        alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn {
-            model.deleteSnapshot(id: meta.id)
-        }
+        ConfirmationAlert.askToDeleteSnapshot { model.deleteSnapshot(id: meta.id) }
     }
 }
 
@@ -657,12 +634,15 @@ private struct SnapshotAudioControls: View {
     }
 }
 
+@MainActor
 enum SnapshotActions {
+    static let imageUnavailable = "This snapshot’s image couldn’t be loaded"
+
     static func copyImage(at url: URL, fallbackImage: NSImage? = nil) {
         let img: NSImage? = {
             if let fb = fallbackImage { return fb }
             if url.pathExtension.lowercased() == "tse" {
-                let unlocked = UserDefaults.standard.bool(forKey: "vault.isUnlocked")
+                let unlocked = VaultKeys.shared.isUnlocked
                 if unlocked, let data = try? FileCrypter.shared.decryptImage(at: url) { return NSImage(data: data) }
                 return nil
             }
@@ -673,13 +653,13 @@ enum SnapshotActions {
             pb.clearContents()
             pb.writeObjects([img])
         } else {
-            NSSound.beep()
+            ActionFailureAlert.show(imageUnavailable)
         }
     }
 
     static func copyText(snapshotId: Int64) {
         let text = (try? DB.shared.textContent(snapshotId: snapshotId)) ?? ""
-        guard !text.isEmpty else { NSSound.beep(); return }
+        guard !text.isEmpty else { ActionFailureAlert.show("This snapshot has no text"); return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)

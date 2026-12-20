@@ -9,10 +9,14 @@ struct TimeWarpDebounce: Equatable {
 
   private(set) var firstEventAt: TimeInterval?
   private(set) var lastEventAt: TimeInterval?
+  private var firstChangeAt: TimeInterval?
 
-  /// Records an event and returns when the read is due.
-  mutating func note(at time: TimeInterval) -> TimeInterval {
+  /// Records an event and returns when the read is due. `marksChange` is false for noise that
+  /// does not by itself mean something else is in front.
+  @discardableResult
+  mutating func note(at time: TimeInterval, marksChange: Bool = true) -> TimeInterval {
     if firstEventAt == nil { firstEventAt = time }
+    if marksChange, firstChangeAt == nil { firstChangeAt = time }
     lastEventAt = time
     return dueTime!
   }
@@ -22,11 +26,13 @@ struct TimeWarpDebounce: Equatable {
     return min(lastEventAt + Self.delay, firstEventAt + Self.maxDelay)
   }
 
+  /// When what the read will find came to the front: the burst's first change.
+  var changeTime: TimeInterval? { firstChangeAt ?? firstEventAt }
+
   /// Whether the read is due at `time`; if so, the burst is over.
   mutating func fire(at time: TimeInterval) -> Bool {
     guard let due = dueTime, time >= due - 0.001 else { return false }
-    firstEventAt = nil
-    lastEventAt = nil
+    self = TimeWarpDebounce()
     return true
   }
 }

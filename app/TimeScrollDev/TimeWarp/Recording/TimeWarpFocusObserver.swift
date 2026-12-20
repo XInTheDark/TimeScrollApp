@@ -7,8 +7,10 @@ enum TimeWarpFocusEvent: Equatable {
   case appActivated(pid: pid_t, bundleId: String)
   case appDeactivated(pid: pid_t, bundleId: String)
   case appTerminated(bundleId: String)
-  /// The front app's focused window, its title, or its contents changed.
+  /// The front app's focused window or its title changed.
   case windowChanged(pid: pid_t)
+  /// Something inside one of its windows went away, such as a tab being switched out.
+  case contentChanged(pid: pid_t)
   /// Sleep, screen lock, screensaver or a switch to another user: nothing is in front.
   case screenUnavailable
   case screenAvailable
@@ -107,10 +109,11 @@ final class TimeWarpFocusObserver {
 
   private func attach(pid: pid_t) {
     var made: AXObserver?
-    let callback: AXObserverCallback = { _, _, _, refcon in
+    let callback: AXObserverCallback = { _, _, notification, refcon in
       guard let refcon else { return }
       let me = Unmanaged<TimeWarpFocusObserver>.fromOpaque(refcon).takeUnretainedValue()
-      me.handler(.windowChanged(pid: me.observedPid))
+      let isContent = notification as String == kAXUIElementDestroyedNotification
+      me.handler(isContent ? .contentChanged(pid: me.observedPid) : .windowChanged(pid: me.observedPid))
     }
     guard AXObserverCreate(pid, callback, &made) == .success, let made else { return }
     let app = AXUIElementCreateApplication(pid)

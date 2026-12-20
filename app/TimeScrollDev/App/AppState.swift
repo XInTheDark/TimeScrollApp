@@ -17,9 +17,9 @@ final class AppState: ObservableObject {
     let snapshotStore = SnapshotStore.shared
 
     lazy var captureManager: CaptureManager = {
-        let manager = CaptureManager { [weak self] url in
+        let manager = CaptureManager { [weak self] url, takenAtMs in
             Task { @MainActor in
-                TimeWarpRecorder.shared.snapshotCaptured()
+                TimeWarpRecorder.shared.snapshotCaptured(atMs: takenAtMs)
                 if !VaultManager.shared.isVaultEnabled || VaultManager.shared.isUnlocked {
                     self?.lastSnapshotURL = url
                     self?.lastSnapshotTick &+= 1
@@ -38,6 +38,8 @@ final class AppState: ObservableObject {
     private var captureRequested = false
     private var streamRecoveryTask: Task<Void, Never>?
     private var displayChangeTask: Task<Void, Never>?
+    private var screenSaverActive = false
+    private var screenSaverPauseInProgress = false
 
     func startCaptureIfNeeded() async {
         if isCapturing || isCaptureStarting || captureTransitionInProgress { return }
@@ -73,9 +75,13 @@ final class AppState: ObservableObject {
 
         var startedScreen = false
         var startedAudio = false
+        var screenPausedForScreenSaver = false
 
         if selection.capturesScreen {
-            if screenPermissionGranted {
+            if screenPermissionGranted, screenSaverActive {
+                screenPausedForScreenSaver = true
+                screenCaptureStatus = .pausedForScreenSaver
+            } else if screenPermissionGranted {
                 screenCaptureStatus = .starting
                 do {
                     try await captureManager.start()
@@ -132,11 +138,13 @@ final class AppState: ObservableObject {
             systemAudioCaptureStatus = .inactive
         }
 
-        isCapturing = startedScreen || startedAudio || audioPausedForVault
+        isCapturing = startedScreen || startedAudio || audioPausedForVault || screenPausedForScreenSaver
         TimeWarpRecorder.shared.setCaptureRunning(startedScreen)
         if isCapturing {
             UsageTracker.shared.captureStarted()
         }
+        // The screensaver may have started or ended while the screen was starting.
+        reconcileScreenSaverPause()
     }
 
     func stopCaptureIfNeeded() async {
@@ -169,7 +177,7 @@ final class AppState: ObservableObject {
     /// ScreenCaptureKit ended a stream, for example on display sleep, a replayd crash,
     /// or Stop in the system's screen-recording menu.
     func screenStreamDidStop(userStopped: Bool) {
-        guard isCapturing, !captureStopInProgress else { return }
+        guard isCapturing, !captureStopInProgress, screenCaptureStatus != .pausedForScreenSaver else { return }
         if userStopped {
             captureRequested = false
             streamRecoveryTask?.cancel()
@@ -188,7 +196,7 @@ final class AppState: ObservableObject {
                 // Capture was stopped or restarted elsewhere in the meantime.
                 guard !Task.isCancelled, captureRequested, captureLifecycleGeneration == generation else { return }
                 await restartCaptureIfRunning()
-                if screenCaptureStatus.isRunning { return }
+                if screenCaptureStatus.isRunning || screenCaptureStatus == .pausedForScreenSaver { return }
             }
         }
     }
@@ -206,6 +214,8 @@ final class AppState: ObservableObject {
                     try await Task.sleep(nanoseconds: delay * 1_000_000_000)
                 } catch { return }
                 guard !Task.isCancelled, captureRequested, captureLifecycleGeneration == generation else { return }
+                // Resuming after the screensaver starts the streams from the displays present then.
+                if screenCaptureStatus == .pausedForScreenSaver { return }
                 if screenCaptureStatus.isRunning {
                     guard await captureManager.displaysChangedSinceStart() else { return }
                 }
@@ -220,6 +230,80 @@ final class AppState: ObservableObject {
         await stopCapture()
         guard captureRequested else { return }
         await startCaptureIfNeeded()
+    }
+
+    // MARK: - Screensaver
+
+    /// Screen capture stops while a screensaver shows and starts again when it ends; audio keeps recording.
+    func screenSaverDidChange(isActive: Bool) {
+        screenSaverActive = isActive
+        reconcileScreenSaverPause()
+    }
+
+    /// Brings the screen source in line with the screensaver state. One pass runs at a time and
+    /// repeats until nothing is left to do, so a change that arrives meanwhile is not lost.
+    private func reconcileScreenSaverPause() {
+        guard !screenSaverPauseInProgress else { return }
+        screenSaverPauseInProgress = true
+        Task {
+            defer { screenSaverPauseInProgress = false }
+            while await applyScreenSaverPauseOnce() {}
+        }
+    }
+
+    private func applyScreenSaverPauseOnce() async -> Bool {
+        // A start or stop in flight reads the screensaver state itself, and a start reconciles when it ends.
+        guard captureRequested, !captureTransitionInProgress, !captureStopInProgress else { return false }
+        switch ScreenSaverPausePlan.action(screenSaverActive: screenSaverActive, screenStatus: screenCaptureStatus) {
+        case .none:
+            return false
+        case .pause:
+            await pauseScreenForScreenSaver()
+        case .resume:
+            await resumeScreenAfterScreenSaver()
+        }
+        return true
+    }
+
+    private func pauseScreenForScreenSaver() async {
+        // A new generation also ends pending stream-recovery and display-change retries.
+        captureLifecycleGeneration &+= 1
+        let generation = captureLifecycleGeneration
+        captureTransitionInProgress = true
+        screenCaptureStatus = .pausedForScreenSaver
+        TimeWarpRecorder.shared.setCaptureRunning(false)
+        await captureManager.stop()
+        AXManualAccessibilityLeases.shared.releaseAllInBackground()
+        if captureLifecycleGeneration == generation {
+            captureTransitionInProgress = false
+        }
+    }
+
+    private func resumeScreenAfterScreenSaver() async {
+        captureLifecycleGeneration &+= 1
+        let generation = captureLifecycleGeneration
+        captureTransitionInProgress = true
+        defer {
+            if captureLifecycleGeneration == generation {
+                captureTransitionInProgress = false
+            }
+        }
+        screenCaptureStatus = .starting
+        do {
+            try await captureManager.start()
+            guard captureLifecycleGeneration == generation else {
+                await captureManager.stop()
+                return
+            }
+            screenCaptureStatus = .running
+            TimeWarpRecorder.shared.setCaptureRunning(true)
+        } catch {
+            guard captureLifecycleGeneration == generation else { return }
+            fputs("[Capture] Failed to resume screen capture after the screensaver: \(error.localizedDescription)\n", stderr)
+            screenCaptureStatus = .failed(error.localizedDescription)
+            // Retries with the same backoff as a stream that stopped on its own.
+            screenStreamDidStop(userStopped: false)
+        }
     }
 
     func retryNewlyAuthorizedSourcesIfNeeded() async {
@@ -239,6 +323,7 @@ final class AppState: ObservableObject {
             && audioModelReady
         let screenBecameAvailable = selection.capturesScreen
             && !screenCaptureStatus.isRunning
+            && screenCaptureStatus != .pausedForScreenSaver
             && Permissions.isScreenRecordingGranted()
         if microphoneBecameAvailable || systemAudioBecameAvailable || screenBecameAvailable {
             await restartCaptureIfRunning()
@@ -283,7 +368,7 @@ final class AppState: ObservableObject {
         captureLifecycleGeneration &+= 1
         captureTransitionInProgress = true
         isCaptureStarting = false
-        TimeWarpRecorder.shared.stopNow()
+        await TimeWarpRecorder.shared.stopForShutdown()
         await captureManager.stop()
         await audioCaptureController.stop(drainProcessing: false)
         let drained = await AudioSegmentProcessor.shared.drain(timeoutNanoseconds: 10_000_000_000)

@@ -67,8 +67,9 @@ struct EncryptedHEVCSegmentTests {
     let store = makeStore(dir: dir, box: box)
     let offsets: [Int64] = [4_000, 9_500, 21_000, 47_000, 58_000]
     let lumas: [UInt8] = [30, 80, 130, 180, 230]
+    var urls = Set<URL>()
     for (offset, value) in zip(offsets, lumas) {
-      store.append(pixelBuffer: frame(luma: value), timestampMs: segmentStart + offset, encrypt: true)
+      urls.insert(store.append(pixelBuffer: frame(luma: value), timestampMs: segmentStart + offset, encrypt: true))
       // Captures arrive seconds apart; give the encoder time to accept each frame, since
       // frames still queued when a segment closes are dropped by design.
       _ = store.unsavedSegmentCount
@@ -78,7 +79,8 @@ struct EncryptedHEVCSegmentTests {
     #expect(files(in: dir).isEmpty, "nothing may be written while the segment is open")
 
     store.shutdown(timeout: 10)
-    let sealedURL = store.urlFor(timestampMs: segmentStart, encrypt: true)
+    #expect(urls.count == 1, "every frame of one minute shares one segment")
+    let sealedURL = try #require(urls.first)
     #expect(files(in: dir) == [sealedURL.lastPathComponent])
     #expect(box.closed == [segmentStart])
 
@@ -102,7 +104,7 @@ struct EncryptedHEVCSegmentTests {
     let box = Box()
     box.fail = true
     let store = makeStore(dir: dir, box: box)
-    store.append(pixelBuffer: frame(luma: 100), timestampMs: segmentStart + 1_000, encrypt: true)
+    let sealedURL = store.append(pixelBuffer: frame(luma: 100), timestampMs: segmentStart + 1_000, encrypt: true)
     store.shutdown(timeout: 10)
     #expect(files(in: dir).isEmpty, "a failed seal must not leave plaintext behind")
     #expect(store.unsavedSegmentCount == 1)
@@ -111,7 +113,7 @@ struct EncryptedHEVCSegmentTests {
     box.fail = false
     store.shutdown(timeout: 10)
     #expect(store.unsavedSegmentCount == 0)
-    #expect(files(in: dir) == [store.urlFor(timestampMs: segmentStart, encrypt: true).lastPathComponent])
+    #expect(files(in: dir) == [sealedURL.lastPathComponent])
     #expect(box.closed == [segmentStart])
   }
 
@@ -134,10 +136,62 @@ struct EncryptedHEVCSegmentTests {
     let dir = try tempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = makeStore(dir: dir, box: Box())
-    store.append(pixelBuffer: frame(luma: 90), timestampMs: segmentStart + 2_000, encrypt: false)
+    let movURL = store.append(pixelBuffer: frame(luma: 90), timestampMs: segmentStart + 2_000, encrypt: false)
     _ = store.unsavedSegmentCount
-    #expect(files(in: dir) == [store.urlFor(timestampMs: segmentStart, encrypt: false).lastPathComponent])
+    #expect(movURL.pathExtension == "mov")
+    #expect(files(in: dir) == [movURL.lastPathComponent])
     store.shutdown(timeout: 10)
+  }
+
+  /// Stopping and restarting capture within one minute opens a new store for the same display.
+  /// The second segment must get its own file, so rows of the first keep their video.
+  @Test(arguments: [true, false])
+  func restartWithinOneMinuteKeepsBothSegments(encrypt: Bool) throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let first = makeStore(dir: dir, box: Box())
+    let firstURL = first.append(pixelBuffer: frame(luma: 40), timestampMs: segmentStart + 5_000, encrypt: encrypt)
+    first.shutdown(timeout: 10)
+    let firstBytes = try Data(contentsOf: firstURL)
+
+    let second = makeStore(dir: dir, box: Box())
+    let secondURL = second.append(pixelBuffer: frame(luma: 200), timestampMs: segmentStart + 20_000, encrypt: encrypt)
+    second.shutdown(timeout: 10)
+
+    #expect(firstURL != secondURL)
+    #expect(Set(files(in: dir)) == [firstURL.lastPathComponent, secondURL.lastPathComponent])
+    #expect(try Data(contentsOf: firstURL) == firstBytes, "the first segment must not be overwritten")
+    #expect(FileManager.default.fileExists(atPath: secondURL.path))
+  }
+
+  @Test func sizeChangeWithinOneMinuteOpensANewSegment() throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = makeStore(dir: dir, box: Box())
+    let a = store.append(pixelBuffer: frame(luma: 60), timestampMs: segmentStart + 1_000, encrypt: true)
+    _ = store.unsavedSegmentCount
+    Thread.sleep(forTimeInterval: 0.15)
+    let b = store.append(pixelBuffer: frame(luma: 60, width: 320, height: 180), timestampMs: segmentStart + 6_000, encrypt: true)
+    store.shutdown(timeout: 10)
+    #expect(a != b)
+    #expect(Set(files(in: dir)) == [a.lastPathComponent, b.lastPathComponent])
+  }
+
+  /// A minute-end close triggered by a skipped frame must not let a later frame of that minute
+  /// reopen (and overwrite) the closed segment.
+  @Test func frameAfterExpiryCloseGetsANewSegment() throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = makeStore(dir: dir, box: Box())
+    let a = store.append(pixelBuffer: frame(luma: 60), timestampMs: segmentStart + 30_000, encrypt: true)
+    store.closeIfExpired(nowMs: segmentStart + 60_000)
+    _ = store.unsavedSegmentCount
+    let sealed = try Data(contentsOf: a)
+    let b = store.append(pixelBuffer: frame(luma: 90), timestampMs: segmentStart + 59_500, encrypt: true)
+    store.shutdown(timeout: 10)
+    #expect(a != b)
+    #expect(try Data(contentsOf: a) == sealed)
+    #expect(Set(files(in: dir)) == [a.lastPathComponent, b.lastPathComponent])
   }
 
   @Test func memoryAssetContainerFollowsMime() {

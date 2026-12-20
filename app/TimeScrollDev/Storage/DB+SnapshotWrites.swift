@@ -66,54 +66,43 @@ extension DB {
         }
     }
 
-    func updateSnapshotMeta(path: String, bytes: Int64?, width: Int?, height: Int?, format: String?) {
-        _ = try? onQueueSync {
-            try openIfNeeded()
-            guard let db = db else { return }
-            var sets: [String] = []
-            if bytes != nil { sets.append("bytes=?") }
-            if width != nil { sets.append("width=?") }
-            if height != nil { sets.append("height=?") }
-            if format != nil { sets.append("format=?") }
-            guard !sets.isEmpty else { return }
-            let sql = "UPDATE ts_snapshot SET \(sets.joined(separator: ", ")) WHERE path=?;"
-            var stmt: OpaquePointer?
-            defer { sqlite3_finalize(stmt) }
-            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK { return }
-            var idx: Int32 = 1
-            if let v = bytes { sqlite3_bind_int64(stmt, idx, v); idx += 1 }
-            if let v = width { sqlite3_bind_int(stmt, idx, Int32(v)); idx += 1 }
-            if let v = height { sqlite3_bind_int(stmt, idx, Int32(v)); idx += 1 }
-            if let v = format { sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT); idx += 1 }
-            sqlite3_bind_text(stmt, idx, path, -1, SQLITE_TRANSIENT)
-            _ = sqlite3_step(stmt)
-        }
-    }
-
-    func updateSnapshotPath(oldPath: String, newPath: String, bytes: Int64?, format: String?) throws {
+    /// Moves the rows that use `oldPath` (and the audio asset stored there) to `newPath`. `nearMs`
+    /// is the capture time of one of those rows; see `mediaShareBounds`. Throws if no row moved.
+    func updateSnapshotPath(oldPath: String, newPath: String, nearMs: Int64, bytes: Int64?, format: String?) throws {
         try withWriteSavepoint {
             try openIfNeeded()
             guard let db = db else { throw NSError(domain: "TS.DB", code: 3) }
-            var sets: [String] = ["path=?"]
-            if bytes != nil { sets.append("bytes=?") }
-            if format != nil { sets.append("format=?") }
-            let sql = "UPDATE ts_snapshot SET \(sets.joined(separator: ", ")) WHERE path=?;"
-            var stmt: OpaquePointer?
-            defer { sqlite3_finalize(stmt) }
-            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK { throw NSError(domain: "TS.DB", code: 14) }
-            var idx: Int32 = 1
-            sqlite3_bind_text(stmt, idx, newPath, -1, SQLITE_TRANSIENT); idx += 1
-            if let v = bytes { sqlite3_bind_int64(stmt, idx, v); idx += 1 }
-            if let v = format { sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT); idx += 1 }
-            sqlite3_bind_text(stmt, idx, oldPath, -1, SQLITE_TRANSIENT)
-            guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) > 0 else { throw NSError(domain: "TS.DB", code: 15) }
-            var audio: OpaquePointer?
-            defer { sqlite3_finalize(audio) }
-            guard sqlite3_prepare_v2(db, "UPDATE ts_audio_asset SET path=? WHERE path=?;", -1, &audio, nil) == SQLITE_OK else { throw NSError(domain: "TS.DB", code: 16) }
-            sqlite3_bind_text(audio, 1, newPath, -1, SQLITE_TRANSIENT)
-            sqlite3_bind_text(audio, 2, oldPath, -1, SQLITE_TRANSIENT)
-            guard sqlite3_step(audio) == SQLITE_DONE else { throw NSError(domain: "TS.DB", code: 17) }
+            try Self.updateSnapshotPath(oldPath: oldPath, newPath: newPath, nearMs: nearMs, bytes: bytes, format: format, db: db)
         }
+    }
+
+    static func updateSnapshotPath(oldPath: String, newPath: String, nearMs: Int64, bytes: Int64?, format: String?, db: OpaquePointer) throws {
+        let bounds = mediaShareBounds(fromMs: nearMs, throughMs: nearMs)
+        var sets: [String] = ["path=?"]
+        if bytes != nil { sets.append("bytes=?") }
+        if format != nil { sets.append("format=?") }
+        let sql = "UPDATE ts_snapshot SET \(sets.joined(separator: ", ")) WHERE started_at_ms >= ? AND started_at_ms <= ? AND path=?;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK { throw NSError(domain: "TS.DB", code: 14) }
+        var idx: Int32 = 1
+        sqlite3_bind_text(stmt, idx, newPath, -1, SQLITE_TRANSIENT); idx += 1
+        if let v = bytes { sqlite3_bind_int64(stmt, idx, v); idx += 1 }
+        if let v = format { sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT); idx += 1 }
+        sqlite3_bind_int64(stmt, idx, bounds.lowerBound); idx += 1
+        sqlite3_bind_int64(stmt, idx, bounds.upperBound); idx += 1
+        sqlite3_bind_text(stmt, idx, oldPath, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_DONE, sqlite3_changes(db) > 0 else { throw NSError(domain: "TS.DB", code: 15) }
+        // An audio asset starts when its capture row does.
+        var audio: OpaquePointer?
+        defer { sqlite3_finalize(audio) }
+        let audioSQL = "UPDATE ts_audio_asset SET path=? WHERE started_at_ms >= ? AND started_at_ms <= ? AND path=?;"
+        guard sqlite3_prepare_v2(db, audioSQL, -1, &audio, nil) == SQLITE_OK else { throw NSError(domain: "TS.DB", code: 16) }
+        sqlite3_bind_text(audio, 1, newPath, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int64(audio, 2, bounds.lowerBound)
+        sqlite3_bind_int64(audio, 3, bounds.upperBound)
+        sqlite3_bind_text(audio, 4, oldPath, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(audio) == SQLITE_DONE else { throw NSError(domain: "TS.DB", code: 17) }
     }
 
     /// Scan all snapshots and rewrite any `path`/`thumb_path` entries that are not

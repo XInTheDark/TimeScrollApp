@@ -14,18 +14,24 @@ extension StoragePaths {
 
     /// Perform work with security scope active if the root uses a bookmark. Always stops access afterwards.
     static func withSecurityScope<T>(_ body: () throws -> T) rethrows -> T {
-        var started = false
+        var scopedURL: URL?
         if let bd = sharedData(forKey: bookmarkKey) {
             var stale = false
             if let url = try? URL(resolvingBookmarkData: bd, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
                 if stale { _ = refreshBookmark(for: url) }
-                started = url.startAccessingSecurityScopedResource()
+                if url.startAccessingSecurityScopedResource() {
+                    scopedURL = url
+                }
             }
         }
         defer {
-            if started {
+            if let scopedURL {
                 // Stop access on the main thread to avoid rare AppKit assertions
-                if Thread.isMainThread { stopAccess() } else { DispatchQueue.main.async { stopAccess() } }
+                if Thread.isMainThread {
+                    scopedURL.stopAccessingSecurityScopedResource()
+                } else {
+                    DispatchQueue.main.async { scopedURL.stopAccessingSecurityScopedResource() }
+                }
             }
         }
         return try body()
@@ -33,38 +39,26 @@ extension StoragePaths {
 
     /// Perform work with backup security scope active if the backup root uses a bookmark. Always stops access afterwards.
     static func withBackupSecurityScope<T>(_ body: () throws -> T) rethrows -> T {
-        var started = false
+        var scopedURL: URL?
         if let bd = sharedData(forKey: backupBookmarkKey) {
             var stale = false
             if let url = try? URL(resolvingBookmarkData: bd, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
                 if stale { _ = refreshBackupBookmark(for: url) }
-                started = url.startAccessingSecurityScopedResource()
+                if url.startAccessingSecurityScopedResource() {
+                    scopedURL = url
+                }
             }
         }
         defer {
-            if started {
-                if Thread.isMainThread { stopBackupAccess() } else { DispatchQueue.main.async { stopBackupAccess() } }
+            if let scopedURL {
+                if Thread.isMainThread {
+                    scopedURL.stopAccessingSecurityScopedResource()
+                } else {
+                    DispatchQueue.main.async { scopedURL.stopAccessingSecurityScopedResource() }
+                }
             }
         }
         return try body()
-    }
-
-    private static func stopAccess() {
-        if let bd = sharedData(forKey: bookmarkKey) {
-            var stale = false
-            if let url = try? URL(resolvingBookmarkData: bd, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
-    }
-
-    private static func stopBackupAccess() {
-        if let bd = sharedData(forKey: backupBookmarkKey) {
-            var stale = false
-            if let url = try? URL(resolvingBookmarkData: bd, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
     }
 
     /// Update the selected storage folder, storing a security-scoped bookmark and user-visible path.

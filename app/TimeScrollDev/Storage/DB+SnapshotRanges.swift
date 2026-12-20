@@ -23,8 +23,6 @@ extension DB {
 
   /// One transaction at most this large, so capture writes on the same queue wait only briefly.
   static let snapshotRangeBatchSize = 500
-  /// The same margin retention uses for media that a 60 s segment shares across rows.
-  private static let mediaShareWindowMs: Int64 = 5 * 60_000
 
   func countSnapshots(matching filter: SnapshotRangeFilter) throws -> SnapshotRangeCount {
     try onReadQueueSync { db in Self.countSnapshots(matching: filter, db: db) }

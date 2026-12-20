@@ -14,19 +14,22 @@ final class HEVCVideoStore {
     /// Encrypts a finished segment's video into a TSE envelope.
     typealias Sealer = (_ video: Data, _ startMs: Int64, _ width: Int, _ height: Int) throws -> Data
 
-    private let namespace: String
     private let videosDir: () -> URL
     private let seal: Sealer
     private let onSegmentClosed: (_ startMs: Int64, _ endMs: Int64) -> Void
+    private let naming: HEVCSegmentNaming
 
     init(namespace: String,
          videosDir: @escaping () -> URL = StoragePaths.videosDir,
          seal: @escaping Sealer = HEVCVideoStore.sealWithVaultKey,
          onSegmentClosed: @escaping (_ startMs: Int64, _ endMs: Int64) -> Void = PosterManager.cleanupSegment) {
-        self.namespace = namespace
         self.videosDir = videosDir
         self.seal = seal
         self.onSegmentClosed = onSegmentClosed
+        self.naming = HEVCSegmentNaming(segmentMs: Self.segmentDurationMs) { start in
+            let base = "seg-\(HEVCVideoStore.segmentName(start))"
+            return namespace == "default" ? base : "\(base)-d\(namespace)"
+        }
     }
 
     static func sealWithVaultKey(video: Data, startMs: Int64, width: Int, height: Int) throws -> Data {
@@ -41,7 +44,8 @@ final class HEVCVideoStore {
     private static let maxUnsavedSegments = 4
 
     // Config
-    private let segmentMs: Int64 = 60_000
+    private static let segmentDurationMs: Int64 = 60_000
+    private var segmentMs: Int64 { Self.segmentDurationMs }
     /// Constant-quality target. Captures arrive seconds apart, so an average-bitrate target
     /// handed each frame a large budget; quality mode measured ~4x smaller at equal PSNR.
     private static let quality: Double = 0.8
@@ -65,6 +69,7 @@ final class HEVCVideoStore {
     private var unsavedSegments: [UnsavedSegment] = []
 
     private struct UnsavedSegment {
+        let stem: String
         let startMs: Int64
         let width: Int
         let height: Int
@@ -72,6 +77,7 @@ final class HEVCVideoStore {
     }
 
     private struct Active {
+        let stem: String
         let startMs: Int64
         let encrypt: Bool
         let width: Int
@@ -113,39 +119,44 @@ final class HEVCVideoStore {
     }
 
     // Public API
-    func append(pixelBuffer: CVPixelBuffer, timestampMs: Int64, encrypt: Bool) {
+    /// Queues the frame for encoding and returns the file its segment is written to (the sealed
+    /// .tse when `encrypt`, else the live .mov).
+    @discardableResult
+    func append(pixelBuffer: CVPixelBuffer, timestampMs: Int64, encrypt: Bool) -> URL {
+        let key = HEVCSegmentNaming.Key(startMs: alignedStart(timestampMs), encrypt: encrypt,
+                                        width: CVPixelBufferGetWidth(pixelBuffer),
+                                        height: CVPixelBufferGetHeight(pixelBuffer))
+        let stem = naming.stem(for: key, timestampMs: timestampMs)
         queue.async {
-            autoreleasepool { try? self._append(pixelBuffer: pixelBuffer, ts: timestampMs, encrypt: encrypt) }
+            autoreleasepool { try? self._append(pixelBuffer: pixelBuffer, ts: timestampMs, key: key, stem: stem) }
         }
+        return url(forStem: stem, encrypt: encrypt)
     }
 
     /// Closes (and, with the vault on, seals) the open segment once its minute has passed,
     /// without encoding a frame. Same cutoff as `_append`.
     func closeIfExpired(nowMs: Int64) {
+        guard let stem = naming.closeIfExpired(nowMs: nowMs) else { return }
         queue.async {
-            guard let c = self.current, nowMs >= c.startMs + self.segmentMs - 1 else { return }
+            guard self.current?.stem == stem else { return }
             try? self.closeCurrent()
         }
     }
 
-    func urlFor(timestampMs: Int64, encrypt: Bool) -> URL {
-        let start = alignedStart(timestampMs)
-        return encrypt ? finalEncURL(forStart: start) : plainURL(forStart: start)
-    }
-
     func shutdown(timeout: TimeInterval = 2.0) {
+        naming.closeAll()
         let sema = DispatchSemaphore(value: 0)
         queue.async { try? self.closeCurrent(); self.saveUnsavedSegments(); sema.signal() }
         _ = sema.wait(timeout: .now() + timeout)
     }
 
     // Core
-    private func _append(pixelBuffer: CVPixelBuffer, ts: Int64, encrypt: Bool) throws {
-        let w = CVPixelBufferGetWidth(pixelBuffer)
-        let h = CVPixelBufferGetHeight(pixelBuffer)
-        let start = alignedStart(ts)
-        if needsRollover(start: start, encrypt: encrypt, width: w, height: h) {
-            try closeCurrent(); current = try open(startMs: start, width: w, height: h, encrypt: encrypt)
+    private func _append(pixelBuffer: CVPixelBuffer, ts: Int64, key: HEVCSegmentNaming.Key, stem: String) throws {
+        let w = key.width
+        let h = key.height
+        if current?.stem != stem {
+            try closeCurrent()
+            current = try open(stem: stem, startMs: key.startMs, width: w, height: h, encrypt: key.encrypt)
         }
         guard var c = current else { return }
         if !c.started { _ = c.writer.startWriting(); c.writer.startSession(atSourceTime: .zero); c.started = true }
@@ -188,12 +199,7 @@ final class HEVCVideoStore {
         if pts > .zero { enqueueFrame(frame, pts: .zero) }
     }
 
-    private func needsRollover(start: Int64, encrypt: Bool, width: Int, height: Int) -> Bool {
-        guard let c = current else { return true }
-        return c.startMs != start || c.encrypt != encrypt || c.width != width || c.height != height
-    }
-
-    private func open(startMs: Int64, width: Int, height: Int, encrypt: Bool) throws -> Active {
+    private func open(stem: String, startMs: Int64, width: Int, height: Int, encrypt: Bool) throws -> Active {
         let fm = FileManager.default
         let videos = videosDir()
         if !fm.fileExists(atPath: videos.path) { try? fm.createDirectory(at: videos, withIntermediateDirectories: true) }
@@ -207,7 +213,7 @@ final class HEVCVideoStore {
             memory = output
             outURL = nil
         } else {
-            let url = plainURL(forStart: startMs)
+            let url = url(forStem: stem, encrypt: false)
             writer = try AVAssetWriter(outputURL: url, fileType: .mov)
             // Leave network optimization off: it holds the movie header until finishWriting,
             // which keeps the live segment at 0 bytes and unreadable while recording.
@@ -237,7 +243,7 @@ final class HEVCVideoStore {
         writer.startSession(atSourceTime: .zero)
         // Do not register a perpetual readiness callback here; we'll request callbacks
         // only when frames are pending and the input is back-pressured.
-        return Active(startMs: startMs, encrypt: encrypt, width: width, height: height, writer: writer, input: input, adaptor: adaptor, started: true, outURL: outURL, memory: memory, needsZeroAnchor: memory != nil)
+        return Active(stem: stem, startMs: startMs, encrypt: encrypt, width: width, height: height, writer: writer, input: input, adaptor: adaptor, started: true, outURL: outURL, memory: memory, needsZeroAnchor: memory != nil)
     }
 
     private static func outputSettings(width: Int, height: Int) -> [String: Any] {
@@ -287,7 +293,7 @@ final class HEVCVideoStore {
             saveUnsavedSegments()
             let video = memory.takeData()
             guard !video.isEmpty else { return }
-            let segment = UnsavedSegment(startMs: c.startMs, width: c.width, height: c.height, video: video)
+            let segment = UnsavedSegment(stem: c.stem, startMs: c.startMs, width: c.width, height: c.height, video: video)
             do {
                 try save(segment)
             } catch {
@@ -303,7 +309,7 @@ final class HEVCVideoStore {
     /// Seals and writes one in-memory segment, then reads it back to confirm what is on disk.
     private func save(_ segment: UnsavedSegment) throws {
         let blob = try seal(segment.video, segment.startMs, segment.width, segment.height)
-        let dest = finalEncURL(forStart: segment.startMs)
+        let dest = url(forStem: segment.stem, encrypt: true)
         try StoragePaths.withSecurityScope {
             try blob.write(to: dest, options: .atomic)
             guard try Data(contentsOf: dest) == blob else {
@@ -376,13 +382,8 @@ final class HEVCVideoStore {
 
     // Paths
     private func alignedStart(_ t: Int64) -> Int64 { (t / segmentMs) * segmentMs }
-    private func segmentName(_ ms: Int64) -> String { HEVCVideoStore.segmentName(ms) }
-    private func plainURL(forStart s: Int64) -> URL { videosDir().appendingPathComponent("\(segmentStem(s)).mov") }
-    private func finalEncURL(forStart s: Int64) -> URL { videosDir().appendingPathComponent("\(segmentStem(s)).tse") }
-
-    private func segmentStem(_ ms: Int64) -> String {
-        let base = "seg-\(segmentName(ms))"
-        return namespace == "default" ? base : "\(base)-d\(namespace)"
+    private func url(forStem stem: String, encrypt: Bool) -> URL {
+        videosDir().appendingPathComponent("\(stem).\(encrypt ? "tse" : "mov")")
     }
 
     private static let df: DateFormatter = {

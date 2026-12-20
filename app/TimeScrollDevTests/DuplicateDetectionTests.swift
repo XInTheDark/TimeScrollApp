@@ -41,7 +41,7 @@ struct DuplicateDetectionTests {
   }
 
   private func makeOutput() -> FrameOutput {
-    FrameOutput(onSnapshot: { _ in }, hevcStore: HEVCVideoStore(namespace: "dedup-tests"), displayBounds: .zero)
+    FrameOutput(onSnapshot: { _, _ in }, hevcStore: HEVCVideoStore(namespace: "dedup-tests"), displayBounds: .zero)
   }
 
   // Cells are 10x10 px on a 640x360 frame, so a 10x10 patch at a multiple of 10 fills one cell.

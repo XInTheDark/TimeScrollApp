@@ -51,6 +51,29 @@ enum DemoSchedule {
     }
   }
 
+  /// The range for a manifest summary entry. `"yesterday"` resolves to the most recent seeded
+  /// workday before today, so the summary scene always lands on a full day of captures even on a
+  /// Sunday or Monday.
+  static func summaryRange(named name: String, now: Date, calendar: Calendar) -> TimelineRange? {
+    switch name {
+    case "yesterday": return lastWorkdayRange(before: now, calendar: calendar)
+    case "lastWeek": return TimelineRangePreset.lastWeek.range(now: now, calendar: calendar)
+    default: return nil
+    }
+  }
+
+  private static func lastWorkdayRange(before now: Date, calendar: Calendar) -> TimelineRange? {
+    let today = calendar.startOfDay(for: now)
+    for back in 1...7 {
+      guard let day = calendar.date(byAdding: .day, value: -back, to: today),
+            !calendar.isDateInWeekend(day),
+            let nextDay = calendar.date(byAdding: .day, value: 1, to: day) else { continue }
+      return TimelineRange(fromMs: Int64(day.timeIntervalSince1970 * 1000),
+                           toMs: Int64(nextDay.timeIntervalSince1970 * 1000))
+    }
+    return nil
+  }
+
   private static func startTime(of block: DemoManifest.Block, on day: Date, calendar: Calendar) -> Date? {
     let parts = block.start.split(separator: ":").compactMap { Int($0) }
     guard parts.count == 2 else { return nil }

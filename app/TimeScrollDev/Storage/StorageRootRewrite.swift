@@ -18,6 +18,14 @@ enum StorageRootRewrite {
     save(moves, defaults: defaults)
   }
 
+  /// Drops a recorded move whose files were put back (see `StorageTransfer`).
+  static func discard(oldRoot: String, newRoot: String, defaults: UserDefaults = .standard) {
+    var moves = pending(defaults: defaults)
+    guard let index = moves.lastIndex(of: Move(oldRoot: oldRoot, newRoot: newRoot)) else { return }
+    moves.remove(at: index)
+    save(moves, defaults: defaults)
+  }
+
   static func pending(defaults: UserDefaults = .standard) -> [Move] {
     guard let data = defaults.data(forKey: key) else { return [] }
     return (try? JSONDecoder().decode([Move].self, from: data)) ?? []
@@ -58,7 +66,8 @@ enum StorageRootRewrite {
                                             source: relocate(record.source, move),
                                             destination: relocate(record.destination, move),
                                             digest: record.digest,
-                                            mime: record.mime)
+                                            mime: record.mime,
+                                            thumbnail: record.thumbnail)
       guard moved.source != record.source || moved.destination != record.destination else { continue }
       try JSONEncoder().encode(moved).write(to: journal, options: .atomic)
     }

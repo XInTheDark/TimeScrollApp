@@ -37,8 +37,11 @@ struct TimelineViewOptionsMenu: View {
         }
         if settings.audioFeatureEnabled {
           Divider()
+          // The last strip showing can't be hidden.
           Toggle("Screen Strip", isOn: TimelineStripVisibility.binding($showScreenStrips) { showAudioStrips })
+            .disabled(showScreenStrips && !showAudioStrips)
           Toggle("Audio Strip", isOn: TimelineStripVisibility.binding($showAudioStrips) { showScreenStrips })
+            .disabled(showAudioStrips && !showScreenStrips)
         }
         Divider()
         Toggle("Compressed Timeline", isOn: $compressedTimeline)

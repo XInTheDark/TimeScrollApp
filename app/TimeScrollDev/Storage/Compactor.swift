@@ -33,8 +33,9 @@ final class Compactor {
         // Compaction only degrades still images. HEVC segments are never deleted here:
         // removing data is the job of retention (`settings.retentionDays`), not compaction.
         let profile = s.profile
-        let paths = try DB.shared.pathsNeedingCompaction(cutoffMs: cutoff, profile: profile)
-        for path in paths {
+        let candidates = try DB.shared.compactionCandidates(cutoffMs: cutoff, profile: profile)
+        for candidate in candidates {
+            let path = candidate.path
             var cgImage: CGImage?
             autoreleasepool {
                 if let img = NSImage(contentsOfFile: path),
@@ -57,8 +58,8 @@ final class Compactor {
                     try encoded.data.write(to: tmp, options: .atomic)
                     let _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
                     let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? Int64(encoded.data.count)
-                    DB.shared.updateSnapshotMeta(path: path, bytes: bytes, width: encoded.width, height: encoded.height, format: encoded.format)
-                    DB.shared.markCompacted(path: path, profile: profile)
+                    DB.shared.recordCompaction(candidate, bytes: bytes, width: encoded.width, height: encoded.height,
+                                               format: encoded.format, profile: profile)
                 } catch {
                 }
             }

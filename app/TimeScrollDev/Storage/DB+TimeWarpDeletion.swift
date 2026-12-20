@@ -19,7 +19,7 @@ extension DB {
     }
   }
 
-  /// Retention: records that ended before `cutoffMs` go, and spans crossing it start at it.
+  /// Retention: records that ended before `cutoffMs` go. One crossing it stays whole.
   func purgeTimeWarpRecords(olderThan cutoffMs: Int64) throws {
     try onQueueSync {
       try openIfNeeded()
@@ -34,7 +34,7 @@ extension DB {
     try onQueueSync {
       try openIfNeeded()
       guard let db else { throw NSError(domain: "TS.DB", code: 3) }
-      try Self.execTimeWarp(db, "BEGIN IMMEDIATE; DELETE FROM ts_tw_span; DELETE FROM ts_tw_value; COMMIT;")
+      try Self.execTimeWarp(db, "BEGIN IMMEDIATE; DELETE FROM ts_tw_span; DELETE FROM ts_tw_value; DELETE FROM ts_tw_workspace; COMMIT;")
       Self.timeWarpValueCache.removeAll()
     }
   }
@@ -46,6 +46,7 @@ extension DB {
     BEGIN IMMEDIATE;
     \(timeWarpGoneValuesSQL(spansWhere: touching))
     DELETE FROM ts_tw_span WHERE \(touching);
+    \(timeWarpOrphanedWorkspaceDeletionSQL)
     \(timeWarpUnusedValueDeletionSQL)
     COMMIT;
     """)
@@ -57,10 +58,15 @@ extension DB {
     BEGIN IMMEDIATE;
     \(timeWarpGoneValuesSQL(spansWhere: expired))
     DELETE FROM ts_tw_span WHERE \(expired);
+    \(timeWarpOrphanedWorkspaceDeletionSQL)
     \(timeWarpUnusedValueDeletionSQL)
     COMMIT;
     """)
   }
+
+  /// Saved workspaces go with their Warp point. There are few, each looked up by primary key.
+  static let timeWarpOrphanedWorkspaceDeletionSQL =
+    "DELETE FROM ts_tw_workspace WHERE NOT EXISTS (SELECT 1 FROM ts_tw_span WHERE id = ts_tw_workspace.span_id);"
 
   /// Records that overlap `[fromMs, toMs)`, including one still being recorded that began before
   /// it ends. Spans never outlast the maximum, so the start index finds them all.

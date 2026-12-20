@@ -3,6 +3,7 @@ import SwiftUI
 struct MCPPane: View {
     @Binding var mcpEnabled: Bool
 
+    @AppStorage(TimeWarpSettings.includedInMCPKey) private var includesTimeWarp = false
     @State private var jsonText: String
     @State private var logStatus: String?
 
@@ -48,7 +49,9 @@ struct MCPPane: View {
         Form {
             Section(header: Text("Enable MCP")) {
                 Toggle("Enable MCP tools", isOn: $mcpEnabled)
-                Text("MCP clients search through the running TimeScroll app, which opens in the background when needed. While the vault is locked, searches are refused.")
+                Toggle("Include page links, file paths and window titles in results", isOn: $includesTimeWarp)
+                    .disabled(!mcpEnabled)
+                Text("MCP clients read your history through the running TimeScroll app, which opens in the background when needed. While the vault is locked, requests are refused.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

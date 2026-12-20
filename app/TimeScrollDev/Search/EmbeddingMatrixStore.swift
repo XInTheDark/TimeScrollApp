@@ -25,7 +25,7 @@ final class EmbeddingMatrixStore {
         defer { lock.unlock() }
         applyPendingUpserts()
         if self.identity != identity || matrix?.stats != stats {
-            matrix = load(identity: identity)
+            matrix = load(identity: identity, expectedCount: stats.count)
             self.identity = identity
         }
         scheduleEviction()
@@ -70,17 +70,28 @@ final class EmbeddingMatrixStore {
         pendingLock.unlock()
     }
 
-    private func load(identity: VectorSearchIdentity) -> EmbeddingMatrix? {
+    private func load(identity: VectorSearchIdentity, expectedCount: Int) -> EmbeddingMatrix? {
         let matrix = EmbeddingMatrix(dim: identity.dim)
+        matrix.reserveCapacity(expectedCount)
         var afterRowId: Int64 = 0
         while true {
-            guard let batch = try? DB.shared.embeddingMatrixRows(provider: identity.provider,
-                                                                 model: identity.model,
-                                                                 dim: identity.dim,
-                                                                 afterRowId: afterRowId,
-                                                                 limit: Self.loadBatchSize) else { return nil }
-            for row in batch.rows { matrix.upsert(row) }
-            guard let last = batch.lastRowId, batch.rows.count == Self.loadBatchSize else { break }
+            guard let batch = try? DB.shared.streamEmbeddingMatrixRows(
+                provider: identity.provider,
+                model: identity.model,
+                dim: identity.dim,
+                afterRowId: afterRowId,
+                limit: Self.loadBatchSize,
+                visit: { snapshotId, startedAtMs, appBundleId, captureKind, audioSourceKind, updatedAtMs, vector in
+                    matrix.upsert(snapshotId: snapshotId,
+                                  startedAtMs: startedAtMs,
+                                  appBundleId: appBundleId,
+                                  captureKind: captureKind,
+                                  audioSourceKind: audioSourceKind,
+                                  updatedAtMs: updatedAtMs,
+                                  vector: vector)
+                }
+            ) else { return nil }
+            guard let last = batch.lastRowId, batch.scanned == Self.loadBatchSize else { break }
             afterRowId = last
         }
         return matrix

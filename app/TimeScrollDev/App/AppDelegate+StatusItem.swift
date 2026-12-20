@@ -74,6 +74,7 @@ extension AppDelegate {
             warpPoint.target = self
             warpPoint.isEnabled = TimeWarpRecorder.shared.isRecording
             menu.addItem(warpPoint)
+            menu.addItem(TimeWarpPointMenu.shared.menuItem())
         }
 
         menu.addItem(.separator())

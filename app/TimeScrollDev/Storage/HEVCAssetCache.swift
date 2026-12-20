@@ -40,7 +40,7 @@ final class HEVCAssetCache {
   private var observer: NSObjectProtocol?
 
   private init() {
-    observer = DistributedNotificationCenter.default().addObserver(forName: VaultMediaAccess.didChange, object: nil, queue: nil) { [weak self] _ in
+    observer = NotificationCenter.default.addObserver(forName: VaultMediaAccess.didChange, object: nil, queue: nil) { [weak self] _ in
       self?.clear()
     }
   }

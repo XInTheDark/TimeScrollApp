@@ -41,23 +41,21 @@ struct RangeSelectionBarSlot: View {
       NSSound.beep()
       return
     }
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = "Delete \(TimelineRangeFormat.counts(count))?"
     var details = "From \(TimelineRangeFormat.period(range)). This permanently deletes them from disk, along with any summaries that cover this time."
     if filter.isFiltered { details += " Only items matching your filters are deleted." }
-    alert.informativeText = details
-    alert.addButton(withTitle: "Delete").hasDestructiveAction = true
-    alert.addButton(withTitle: "Cancel")
-    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    ConfirmationAlert.askToDelete("Delete \(TimelineRangeFormat.counts(count))?", detail: details) {
+      delete(filter)
+    }
+  }
 
+  private func delete(_ filter: SnapshotRangeFilter) {
     selection.closeSummary()
     Task {
       if await actions.delete(filter) {
         timeline.removeRows(matching: filter)
         selection.end()
       } else {
-        NSSound.beep()
+        ActionFailureAlert.show("The selection couldn’t be deleted")
         timeline.load()
         actions.refreshCount(for: filter)
       }

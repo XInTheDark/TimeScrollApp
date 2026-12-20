@@ -5,7 +5,7 @@ import Foundation
 /// Apple Events for Time Warp: permission checks and scripts. Scripts only run against an app that
 /// is running (each one checks `is running` first, so it never launches the app), give up after two
 /// seconds, and never prompt. The permission prompt appears only when the user asks for it in Settings.
-/// Not thread-safe: call from one serial queue.
+/// Call from a background queue: scripts run on `TimeWarpScriptThread`.
 final class TimeWarpAppleEvents {
   enum Permission: Equatable {
     case allowed
@@ -22,7 +22,9 @@ final class TimeWarpAppleEvents {
     "com.vivaldi.Vivaldi", "com.apple.Safari", TimeWarpBrowserCatalog.finderBundleId, TimeWarpBrowserCatalog.iTermBundleId,
   ].filter { PrivateBrowsingCatalog.profile(forBundleId: $0).map { $0.verification == .liveTested } ?? true }
 
-  private var compiled: [String: NSAppleScript] = [:]
+  /// Shared, and only touched on `TimeWarpScriptThread`, so a script is also released there
+  /// however short-lived the instance that compiled it.
+  nonisolated(unsafe) private static var compiled: [String: NSAppleScript] = [:]
 
   static func permission(bundleId: String, askUser: Bool) -> Permission {
     let target = NSAppleEventDescriptor(bundleIdentifier: bundleId)
@@ -50,6 +52,10 @@ final class TimeWarpAppleEvents {
       end if
     end timeout
     """
+    return TimeWarpScriptThread.sync { Self.execute(source) }
+  }
+
+  private static func execute(_ source: String) -> NSAppleEventDescriptor? {
     let script: NSAppleScript
     if let cached = compiled[source] {
       script = cached

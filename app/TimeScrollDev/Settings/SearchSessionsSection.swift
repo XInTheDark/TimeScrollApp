@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Preferences ▸ Search: grouping results into activity sessions, and how sessions are split.
+/// Preferences ▸ Search: how the timeline's activity sessions are split.
 struct SearchSessionsSection: View {
   @ObservedObject var settings: SettingsStore
 
@@ -10,8 +10,6 @@ struct SearchSessionsSection: View {
       subtitle: "A session is a stretch of related work, even across apps. It ends after 15 minutes idle or when what's on screen changes."
     ) {
       VStack(alignment: .leading, spacing: 14) {
-        Toggle("Group search results into sessions", isOn: $settings.searchGroupsSessions)
-
         LabeledContent("Splitting") {
           Picker("", selection: $settings.sessionSensitivity) {
             ForEach(SessionSensitivity.allCases) { sensitivity in

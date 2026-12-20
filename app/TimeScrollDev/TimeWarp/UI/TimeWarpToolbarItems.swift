@@ -20,7 +20,10 @@ struct TimeWarpToolbarItems: View {
         .accessibilityLabel("Time Warp to this moment")
         if let item {
           Button {
-            Task { if await TimeWarpLauncher.open([item], inNewWindow: false).opened == 0 { NSSound.beep() } }
+            Task {
+              let result = await TimeWarpLauncher.open([item], inNewWindow: false)
+              if result.opened == 0, result.alreadyOpen == 0 { ActionFailureAlert.show("It couldn’t be opened") }
+            }
           } label: {
             Label(Self.openTitle(item), systemImage: "arrow.up.forward.app")
               .labelStyle(.titleAndIcon)

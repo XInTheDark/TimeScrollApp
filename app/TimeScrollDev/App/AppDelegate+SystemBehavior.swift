@@ -87,6 +87,16 @@ extension AppDelegate {
         powerNotiTokens.append(screensToken)
     }
 
+    // MARK: - Screensaver
+    func installScreenSaverObserver() {
+        guard screenSaverObserver == nil else { return }
+        let observer = ScreenSaverObserver { isActive in
+            AppState.shared.screenSaverDidChange(isActive: isActive)
+        }
+        observer.start()
+        screenSaverObserver = observer
+    }
+
     func updateActivationPolicy() {
         let anyVisible = NSApp.ts_hasVisibleUserWindow
         if anyVisible {

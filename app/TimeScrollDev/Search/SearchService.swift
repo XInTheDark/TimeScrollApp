@@ -87,6 +87,7 @@ final class SearchService {
                      endMs: Int64? = nil,
                      captureKinds: [CaptureKind]? = nil,
                      audioSourceKinds: [AudioSourceKind]? = nil,
+                     newestFirst: Bool = true,
                      limit: Int = 1000,
                      offset: Int = 0) -> [SnapshotMeta] {
         let parts = ftsParts(for: query, fuzziness: fuzziness, intelligentAccuracy: intelligentAccuracy)
@@ -96,6 +97,7 @@ final class SearchService {
                                            endMs: endMs,
                                            captureKinds: captureKinds,
                                            audioSourceKinds: audioSourceKinds,
+                                           newestFirst: newestFirst,
                                            limit: limit,
                                            offset: offset)) ?? []
     }
@@ -177,6 +179,7 @@ final class SearchService {
                                       endMs: endMs,
                                       captureKinds: captureKinds,
                                       audioSourceKinds: audioSourceKinds,
+                                      includesContent: false,
                                       limit: limit,
                                       offset: offset)
         return results.map { r in
@@ -201,6 +204,7 @@ final class SearchService {
                                  endMs: Int64?,
                                  captureKinds: [CaptureKind]?,
                                  audioSourceKinds: [AudioSourceKind]?,
+                                 includesContent: Bool = true,
                                  limit: Int,
                                  offset: Int) -> [SearchResult] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -225,6 +229,7 @@ final class SearchService {
                                                        endMs: endMs,
                                                        captureKinds: captureKinds,
                                                        audioSourceKinds: audioSourceKinds,
+                                                       includesContent: includesContent,
                                                        limit: limit,
                                                        offset: offset)
     }

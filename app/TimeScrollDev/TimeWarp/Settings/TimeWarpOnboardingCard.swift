@@ -13,7 +13,7 @@ struct TimeWarpOnboardingCard: View {
       VStack(alignment: .leading, spacing: 4) {
         Text("Time Warp")
           .font(.headline)
-        Text("Reopen the pages, files and folders you were using at any time on your timeline.")
+        Text("Reopen the pages, files and windows you were using at any time on your timeline.")
           .font(.subheadline)
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)

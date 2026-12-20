@@ -44,7 +44,7 @@ final class ThumbnailCache {
 
   func thumbnail(for url: URL, maxPixel: CGFloat = 320) -> NSImage? {
     guard let access = VaultMediaAccess.token(for: url) else { return nil }
-    let key = "\(access.generation ?? "plain")#\(access.vaultEnabled)#\(url.path)#\(Int(maxPixel))" as NSString
+    let key = "\(access.generation)#\(access.vaultEnabled)#\(url.path)#\(Int(maxPixel))" as NSString
     lock.lock()
     let ticket = generation
     let cached = cache.object(forKey: key)
@@ -74,7 +74,7 @@ final class ThumbnailCache {
       DispatchQueue.main.async { completion(nil) }
       return
     }
-    let key = "\(access.generation ?? "plain")#\(access.vaultEnabled)#\(key)"
+    let key = "\(access.generation)#\(access.vaultEnabled)#\(key)"
     lock.lock()
     let request = Request(key: key, generation: generation, video: video, access: access)
     let target = video ? hevcCache : cache

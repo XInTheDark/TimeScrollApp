@@ -157,28 +157,34 @@ extension DB {
 
     func embeddingStats(requireDim: Int, requireProvider: String, requireModel: String) throws -> EmbeddingStats {
         try onReadQueueSync { db in
-            let sql = """
-            SELECT COUNT(*), COALESCE(MAX(e.updated_at_ms), 0)
-            FROM ts_embedding e
-            JOIN ts_snapshot s ON s.id = e.snapshot_id
-            WHERE e.dim = ? AND e.provider = ? AND e.model = ?;
-            """
-            var stmt: OpaquePointer?
-            defer { sqlite3_finalize(stmt) }
-            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-                return EmbeddingStats(count: 0, maxUpdatedAtMs: 0)
-            }
-            sqlite3_bind_int(stmt, 1, Int32(requireDim))
-            sqlite3_bind_text(stmt, 2, requireProvider, -1, SQLITE_TRANSIENT)
-            sqlite3_bind_text(stmt, 3, requireModel, -1, SQLITE_TRANSIENT)
-            guard sqlite3_step(stmt) == SQLITE_ROW else {
-                return EmbeddingStats(count: 0, maxUpdatedAtMs: 0)
-            }
-            return EmbeddingStats(
-                count: Int(sqlite3_column_int64(stmt, 0)),
-                maxUpdatedAtMs: sqlite3_column_int64(stmt, 1)
-            )
+            Self.embeddingStats(requireDim: requireDim, requireProvider: requireProvider, requireModel: requireModel, db: db)
         }
+    }
+
+    /// Count and newest update of the identity's embeddings whose snapshot still exists.
+    /// Answered from `idx_ts_embedding_stats` without reading any vector.
+    static func embeddingStats(requireDim: Int, requireProvider: String, requireModel: String, db: OpaquePointer) -> EmbeddingStats {
+        let sql = """
+        SELECT COUNT(*), COALESCE(MAX(e.updated_at_ms), 0)
+        FROM ts_embedding e
+        JOIN ts_snapshot s ON s.id = e.snapshot_id
+        WHERE e.dim = ? AND e.provider = ? AND e.model = ?;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            return EmbeddingStats(count: 0, maxUpdatedAtMs: 0)
+        }
+        sqlite3_bind_int(stmt, 1, Int32(requireDim))
+        sqlite3_bind_text(stmt, 2, requireProvider, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(stmt, 3, requireModel, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            return EmbeddingStats(count: 0, maxUpdatedAtMs: 0)
+        }
+        return EmbeddingStats(
+            count: Int(sqlite3_column_int64(stmt, 0)),
+            maxUpdatedAtMs: sqlite3_column_int64(stmt, 1)
+        )
     }
 
     func embeddingIndexEntries(requireDim: Int, requireProvider: String, requireModel: String) throws -> [EmbeddingIndexEntry] {
@@ -273,6 +279,71 @@ extension DB {
                                                 vector: vector))
             }
             return rows
+        }
+    }
+
+    /// Streams embedding rows directly into `visit` without allocating a `[Float]` per row.
+    /// The buffer passed to `visit` is valid only for the duration of the callback.
+    func streamEmbeddingMatrixRows(provider: String,
+                                   model: String,
+                                   dim: Int,
+                                   afterRowId: Int64,
+                                   limit: Int,
+                                   visit: (_ snapshotId: Int64,
+                                           _ startedAtMs: Int64,
+                                           _ appBundleId: String?,
+                                           _ captureKind: CaptureKind,
+                                           _ audioSourceKind: AudioSourceKind?,
+                                           _ updatedAtMs: Int64,
+                                           _ vector: UnsafeBufferPointer<Float>) -> Void) throws -> (scanned: Int, lastRowId: Int64?) {
+        try onReadQueueSync { db in
+            let sql = """
+            SELECT e.rowid, s.id, s.started_at_ms, s.app_bundle_id, s.capture_kind, s.source_kind, e.vec, e.updated_at_ms
+            FROM ts_embedding e
+            JOIN ts_snapshot s ON s.id = e.snapshot_id
+            WHERE e.dim = ? AND e.provider = ? AND e.model = ? AND e.rowid > ?
+            ORDER BY e.rowid
+            LIMIT ?;
+            """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return (0, nil) }
+            sqlite3_bind_int(stmt, 1, Int32(dim))
+            sqlite3_bind_text(stmt, 2, provider, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 3, model, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_int64(stmt, 4, afterRowId)
+            sqlite3_bind_int(stmt, 5, Int32(limit))
+            var scanned = 0
+            var lastRowId: Int64?
+            let requiredBytes = dim * MemoryLayout<Float>.size
+            let floatAlignment = MemoryLayout<Float>.alignment
+            var alignedScratch: [Float] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                scanned += 1
+                lastRowId = sqlite3_column_int64(stmt, 0)
+                let blobLen = Int(sqlite3_column_bytes(stmt, 6))
+                guard let blob = sqlite3_column_blob(stmt, 6), blobLen >= requiredBytes else { continue }
+                let snapshotId = sqlite3_column_int64(stmt, 1)
+                let startedAtMs = sqlite3_column_int64(stmt, 2)
+                let appBundleId = sqlite3_column_text(stmt, 3).map { String(cString: $0) }
+                let kindRaw = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? CaptureKind.screen.rawValue
+                let captureKind = CaptureKind(rawValue: kindRaw) ?? .screen
+                let audioSourceKind = sqlite3_column_text(stmt, 5).flatMap { AudioSourceKind(rawValue: String(cString: $0)) }
+                let updatedAtMs = sqlite3_column_int64(stmt, 7)
+                if Int(bitPattern: blob) % floatAlignment == 0 {
+                    let vector = UnsafeBufferPointer(start: blob.assumingMemoryBound(to: Float.self), count: dim)
+                    visit(snapshotId, startedAtMs, appBundleId, captureKind, audioSourceKind, updatedAtMs, vector)
+                } else {
+                    if alignedScratch.count != dim { alignedScratch = [Float](repeating: 0, count: dim) }
+                    alignedScratch.withUnsafeMutableBytes { dst in
+                        _ = memcpy(dst.baseAddress!, blob, requiredBytes)
+                    }
+                    alignedScratch.withUnsafeBufferPointer { vector in
+                        visit(snapshotId, startedAtMs, appBundleId, captureKind, audioSourceKind, updatedAtMs, vector)
+                    }
+                }
+            }
+            return (scanned, lastRowId)
         }
     }
 

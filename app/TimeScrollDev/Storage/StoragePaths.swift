@@ -45,6 +45,9 @@ enum StoragePaths {
     }
 
     private static func unmanagedSharedSupportRoot() -> URL {
+        if TestHostEnvironment.isRunningUnitTests {
+            return TestHostEnvironment.isolatedSharedSupportRoot
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return base.appendingPathComponent("TimeScrollShared", isDirectory: true)
     }
@@ -160,8 +163,13 @@ enum StoragePaths {
     }
 
     static func canUseManagedAppGroupAccess() -> Bool {
-        hasValidTeamIdentifier() && hasManagedAppGroupEntitlement()
+        if TestHostEnvironment.isRunningUnitTests { return false }
+        return cachedManagedAppGroupAccess
     }
+
+    private static let cachedManagedAppGroupAccess: Bool = {
+        hasValidTeamIdentifier() && hasManagedAppGroupEntitlement()
+    }()
 
     static func hasManagedAppGroupEntitlement() -> Bool {
         guard let task = SecTaskCreateFromSelf(kCFAllocatorDefault) else { return false }

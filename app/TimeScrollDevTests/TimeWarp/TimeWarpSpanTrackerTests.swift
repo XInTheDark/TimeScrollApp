@@ -10,18 +10,32 @@ struct TimeWarpSpanTrackerTests {
   private final class FakeStore: TimeWarpSpanStore {
     var nextId: Int64 = 1
     var spans: [Int64: (start: TimeWarpSpanStart, endMs: Int64, isOpen: Bool)] = [:]
-    var events: [TimeWarpItem] = []
+    /// Each apply, so tests can check what was written together.
+    var batches: [[TimeWarpWrite]] = []
 
-    func timeWarpOpenSpan(_ start: TimeWarpSpanStart) -> Int64? {
-      defer { nextId += 1 }
-      spans[nextId] = (start, start.startMs, true)
-      return nextId
+    func timeWarpApply(_ writes: [TimeWarpWrite]) -> [Int64?] {
+      batches.append(writes)
+      return writes.map { write in
+        switch write {
+        case let .open(start):
+          defer { nextId += 1 }
+          spans[nextId] = (start, start.startMs, true)
+          return nextId
+        case let .close(ids, endMs):
+          for id in ids where spans[id]?.isOpen == true {
+            spans[id]!.endMs = max(spans[id]!.start.startMs, endMs)
+            spans[id]!.isOpen = false
+          }
+        case let .retitle(id, title):
+          if let span = spans[id] { spans[id] = (span.start.titled(title), span.endMs, span.isOpen) }
+        default:
+          break
+        }
+        return nil
+      }
     }
-    func timeWarpCloseSpans(ids: [Int64], endMs: Int64) {
-      for id in ids where spans[id]?.isOpen == true { spans[id]!.endMs = max(spans[id]!.start.startMs, endMs); spans[id]!.isOpen = false }
-    }
-    func timeWarpRecordEvent(_ item: TimeWarpItem, appBundleId: String?, atMs: Int64) -> Bool { events.append(item); return true }
     func timeWarpCloseAbandonedSpans() {}
+    func timeWarpFlush() {}
   }
 
   private func run(_ tracker: inout TimeWarpSpanTracker, _ store: FakeStore, nowMs: Int64,
@@ -124,6 +138,60 @@ struct TimeWarpSpanTrackerTests {
     run(&tracker, store, nowMs: 0) { $0.observeFront(appBundleId: "com.a", item: page, nowMs: 0, endMs: 0) }
     run(&tracker, store, nowMs: 99_000) { $0.stopAll(endMs: 99_000) }
     #expect(store.spans.values.allSatisfy { !$0.isOpen && $0.endMs == 1_500 })
+  }
+
+  @Test func longRunningSpansContinueInsteadOfBeingCutAtTheLimit() {
+    var tracker = TimeWarpSpanTracker(hardLimitMs: 6_000)
+    let store = FakeStore()
+    run(&tracker, store, nowMs: 0) { $0.observeFront(appBundleId: "com.a", item: page, nowMs: 0, endMs: 0) }
+    run(&tracker, store, nowMs: 0) { $0.replaceOpenItems(appBundleId: "com.a", items: [other], nowMs: 0) }
+    // Seen again and again for longer than the limit; every look gives the tracker a chance to roll over.
+    for nowMs in stride(from: Int64(1_000), through: 20_000, by: 1_000) {
+      run(&tracker, store, nowMs: nowMs) { $0.observeFront(appBundleId: "com.a", item: page, nowMs: nowMs, endMs: nowMs) }
+      run(&tracker, store, nowMs: nowMs) { $0.rollOver(nowMs: nowMs, frontEndMs: nowMs) }
+    }
+    run(&tracker, store, nowMs: 20_000) { $0.stopAll(endMs: 20_000) }
+
+    for item in [page, other, TimeWarpItem(kind: .app, value: "com.a")] {
+      let spans = store.spans.values.filter { $0.start.item == item }.sorted { $0.start.startMs < $1.start.startMs }
+      #expect(spans.first?.start.startMs == 0)
+      #expect(spans.last?.endMs == 20_000, "covered until it stopped, not cut at the limit")
+      #expect(spans.allSatisfy { $0.endMs - $0.start.startMs <= 6_000 })
+      // Each span ends where the next one starts: no gap and no overlap.
+      #expect(zip(spans, spans.dropFirst()).allSatisfy { $0.endMs == $1.start.startMs })
+      #expect(spans.dropLast().allSatisfy { $0.start.source == spans[0].start.source && $0.start.appBundleId == "com.a" })
+    }
+  }
+
+  @Test func rollOverLeavesYoungSpansAlone() {
+    var tracker = TimeWarpSpanTracker(hardLimitMs: 6_000)
+    let store = FakeStore()
+    run(&tracker, store, nowMs: 0) { $0.observeFront(appBundleId: "com.a", item: page, nowMs: 0, endMs: 0) }
+    #expect(tracker.rollOver(nowMs: tracker.rolloverMs - 1, frontEndMs: tracker.rolloverMs - 1).isEmpty)
+    #expect(tracker.start(of: .frontItem)?.startMs == 0)
+  }
+
+  @Test func rolledFrontSpansEndBeforeIdleTimeAndOpenItemsAtNow() {
+    var tracker = TimeWarpSpanTracker(hardLimitMs: 6_000)
+    let store = FakeStore()
+    run(&tracker, store, nowMs: 0) { $0.observeFront(appBundleId: "com.a", item: page, nowMs: 0, endMs: 0) }
+    run(&tracker, store, nowMs: 0) { $0.replaceOpenItems(appBundleId: "com.a", items: [other], nowMs: 0) }
+    run(&tracker, store, nowMs: 4_000) { $0.rollOver(nowMs: 4_000, frontEndMs: 3_500) }
+
+    let closed = store.spans.values.filter { !$0.isOpen }
+    #expect(closed.first { $0.start.item == page }?.endMs == 3_500)
+    #expect(closed.first { $0.start.item == other }?.endMs == 4_000)
+    #expect(tracker.start(of: .frontItem)?.startMs == 4_000)
+    #expect(tracker.start(of: .open(appBundleId: "com.a", item: other))?.startMs == 4_000)
+    #expect(store.spans.values.filter { $0.isOpen }.count == 3, "app, page and open tab continue")
+  }
+
+  @Test func rollOverSkipsASpanNotStoredYet() {
+    var tracker = TimeWarpSpanTracker(hardLimitMs: 6_000)
+    let actions = tracker.replaceOpenItems(appBundleId: "com.a", items: [other], nowMs: 0)
+    #expect(actions.count == 1)
+    // Its write has not reported an id: there is nothing stored to continue.
+    #expect(tracker.rollOver(nowMs: 5_000, frontEndMs: 5_000).isEmpty)
   }
 
   @Test func failedWriteForgetsTheSlot() {

@@ -2,7 +2,7 @@ import Foundation
 
 /// The groups the Time Warp sheet shows, in order.
 enum TimeWarpGroup: String, CaseIterable, Identifiable, Sendable {
-  case pages, documents, folders, apps
+  case pages, documents, folders, windows, apps
 
   var id: String { rawValue }
 
@@ -11,6 +11,7 @@ enum TimeWarpGroup: String, CaseIterable, Identifiable, Sendable {
     case .pages: return "Pages"
     case .documents: return "Documents"
     case .folders: return "Folders"
+    case .windows: return "Windows"
     case .apps: return "Apps"
     }
   }
@@ -20,6 +21,7 @@ enum TimeWarpGroup: String, CaseIterable, Identifiable, Sendable {
     case .page: self = .pages
     case .document: self = .documents
     case .folder: self = .folders
+    case .window: self = .windows
     case .app: self = .apps
     case .warpPoint: return nil
     }
@@ -55,7 +57,7 @@ struct TimeWarpPlanItem: Identifiable, Hashable, Sendable {
   /// Time in front weighted toward the moment (`TimeWarpRecency`); 0 for a block.
   var momentScore: Double = 0
 
-  var id: String { "\(kind.rawValue):\(value)" }
+  var id: String { kind == .window ? "\(kind.rawValue):\(appBundleId ?? ""):\(value)" : "\(kind.rawValue):\(value)" }
 }
 
 /// A note the user left during the block.
@@ -63,6 +65,8 @@ struct TimeWarpPointNote: Identifiable, Hashable, Sendable {
   let timeMs: Int64
   let note: String
   let appBundleId: String?
+  /// Windows were saved with it, so it can be restored.
+  var hasWorkspace = false
 
   var id: String { "\(timeMs):\(note)" }
 }

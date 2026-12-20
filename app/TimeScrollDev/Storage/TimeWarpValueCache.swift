@@ -34,6 +34,13 @@ final class TimeWarpValueCache: @unchecked Sendable {
     ids[Key(domain: domain, value: value)] = id
   }
 
+  /// Forgets one string, after it was deleted.
+  func remove(domain: TimeWarpValueDomain, value: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    ids[Key(domain: domain, value: value)] = nil
+  }
+
   func removeAll() {
     lock.lock()
     defer { lock.unlock() }

@@ -13,6 +13,18 @@ struct StorageRootRewriteTests {
     return d
   }
 
+  @Test func discardDropsOnlyTheRolledBackMove() {
+    let d = defaults()
+    StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)
+    StorageRootRewrite.record(oldRoot: "/b", newRoot: "/c", defaults: d)
+    StorageRootRewrite.discard(oldRoot: "/b", newRoot: "/c", defaults: d)
+    #expect(StorageRootRewrite.pending(defaults: d) == [.init(oldRoot: "/a", newRoot: "/b")])
+    StorageRootRewrite.discard(oldRoot: "/x", newRoot: "/y", defaults: d)
+    #expect(StorageRootRewrite.pending(defaults: d) == [.init(oldRoot: "/a", newRoot: "/b")])
+    StorageRootRewrite.discard(oldRoot: "/a", newRoot: "/b", defaults: d)
+    #expect(StorageRootRewrite.pending(defaults: d).isEmpty)
+  }
+
   @Test func pendingMovesApplyOldestFirstAndClear() {
     let d = defaults()
     StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)

@@ -19,7 +19,10 @@ final class TimeWarpWindowController: NSWindowController, NSWindowDelegate {
   }
 
   func present(target: TimeWarpTarget) {
-    guard TimeWarpSheetModel.vaultIsOpen() else { NSSound.beep(); return }
+    guard TimeWarpSheetModel.vaultIsOpen() else {
+      VaultLockedAlert.show(purpose: "use Time Warp") { [weak self] in self?.present(target: target) }
+      return
+    }
     model.show(target: target)
     NSApp.setActivationPolicy(.regular)
     showWindow(nil)

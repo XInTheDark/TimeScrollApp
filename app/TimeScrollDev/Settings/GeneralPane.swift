@@ -10,9 +10,9 @@ struct GeneralPane: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Start minimized (menu bar only)", isOn: $settings.startMinimized)
+                Toggle("Start in the menu bar", isOn: $settings.startMinimized)
                 Toggle("Start recording on launch", isOn: $settings.startRecordingOnStart)
-                Toggle("Show Dock icon when no window", isOn: $settings.showDockIcon)
+                Toggle("Keep the Dock icon when no window is open", isOn: $settings.showDockIcon)
                     .onChange(of: settings.showDockIcon) { _, newValue in
                         let hasUserWindow = NSApplication.shared.ts_hasVisibleUserWindow
                         if !hasUserWindow {
@@ -27,7 +27,7 @@ struct GeneralPane: View {
                 LabeledContent("Mode") {
                     Picker("", selection: $settings.textProcessingMode) {
                         Text("Direct").tag(SettingsStore.TextProcessingMode.accessibility)
-                        Text("Legacy (OCR)").tag(SettingsStore.TextProcessingMode.ocr)
+                        Text("OCR").tag(SettingsStore.TextProcessingMode.ocr)
                         Text("None").tag(SettingsStore.TextProcessingMode.none)
                     }
                     .labelsHidden()
@@ -71,7 +71,7 @@ struct GeneralPane: View {
             }
 
             Section {
-                LabeledContent("Min interval") {
+                LabeledContent("Capture interval") {
                     SettingsSlider(
                         value: Self.minIntervalIndexBinding(settings: settings),
                         in: 0...Double(Self.minIntervalOptions.count - 1),
@@ -128,16 +128,18 @@ struct GeneralPane: View {
                         settings.adaptiveMaxInterval = newValue
                     }
                 }
+
+                CaptureReductionControls(settings: settings)
             } header: {
                 Text("Capture")
             }
 
             Section {
+                Toggle("Show new snapshots as they are captured", isOn: $settings.refreshOnNewSnapshot)
                 Toggle("Invert scroll direction", isOn: $invertTimelineScrollDirection)
+                    .help("Turn this on if scrolling the timeline moves the wrong way with your mouse.")
             } header: {
                 Text("Timeline")
-            } footer: {
-                Text("Invert the timeline wheel direction if your mouse or utility app feels backwards here.")
             }
 
             Section {

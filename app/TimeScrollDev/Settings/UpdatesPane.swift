@@ -7,23 +7,18 @@ struct UpdatesPane: View {
     var body: some View {
         Form {
             Section(header: Text("Channel")) {
-                Toggle("Include beta/pre-release updates", isOn: $settings.updateChannelBeta)
+                Toggle("Include beta updates", isOn: $settings.updateChannelBeta)
                     .onChange(of: settings.updateChannelBeta) { _, _ in applySparkle() }
-                Text(settings.updateChannelBeta
-                     ? "You will receive updates from the beta feed."
-                     : "You will receive updates from the stable feed.")
-                .font(.footnote)
-                .foregroundColor(.secondary)
             }
 
-            Section(header: Text("Automatic updates")) {
+            Section(header: Text("Automatic Updates")) {
                 Toggle("Automatically check for updates", isOn: $settings.enableAutoCheckUpdates)
                     .onChange(of: settings.enableAutoCheckUpdates) { _, _ in applySparkle() }
 
                 Toggle("Automatically download and install updates", isOn: $settings.autoDownloadInstallUpdates)
                     .onChange(of: settings.autoDownloadInstallUpdates) { _, _ in applySparkle() }
 
-                Text("On your first launch after a update, you may see a first‑run Gatekeeper prompt.")
+                Text("The first time you open TimeScroll after an update, macOS may ask you to confirm.")
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }

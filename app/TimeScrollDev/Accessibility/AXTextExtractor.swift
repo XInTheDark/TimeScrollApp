@@ -48,7 +48,11 @@ final class AXTextExtractor {
         directory.retain(only: Set(windows.map(\.id)))
         bundleIDs.retain(only: Set(windows.map(\.pid)))
 
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         let plan = AXWindowPlanner.plan(windows: windows, displayBounds: displayBounds, maxWindows: limits.maxWindows) { window in
+            // Accessibility calls into our own process run AppKit on this background thread instead
+            // of over IPC, which aborts (e.g. NSImageView in the update dialog).
+            if window.pid == ownPID { return true }
             if PrivateWindowTracker.shared.hidesText(of: window) { return true }
             guard !blacklistBundleIds.isEmpty, let id = self.bundleIDs.bundleID(for: window.pid) else { return false }
             return blacklistBundleIds.contains(id)

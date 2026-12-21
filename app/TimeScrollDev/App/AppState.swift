@@ -43,6 +43,11 @@ final class AppState: ObservableObject {
 
     func startCaptureIfNeeded() async {
         if isCapturing || isCaptureStarting || captureTransitionInProgress { return }
+        // Recording into a folder the data has half left would split it further.
+        if StorageMoveRecovery.isBlocking {
+            screenCaptureStatus = .failed("Finish moving your data to its new folder first, in Settings ▸ Storage.")
+            return
+        }
         captureLifecycleGeneration &+= 1
         let generation = captureLifecycleGeneration
         captureTransitionInProgress = true

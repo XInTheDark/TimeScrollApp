@@ -6,4 +6,5 @@ struct TimelapseFrame: Sendable, Equatable {
   let path: String
   let format: String
   var thumbPath: String? = nil
+  var displayKey: String? = nil
 }

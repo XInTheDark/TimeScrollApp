@@ -10,7 +10,13 @@ extension DB {
   /// Screen captures that started in `[fromMs, toMs)`, oldest first, and the time of the next one.
   static func appTimeCaptures(fromMs: Int64, toMs: Int64, db: OpaquePointer) throws -> (captures: [AppTimeCapture], nextCaptureMs: Int64?) {
     let sql = """
-    SELECT started_at_ms, COALESCE(app_bundle_id, app_name, '') FROM ts_snapshot
+    SELECT started_at_ms,
+           CASE
+             WHEN front_app_bundle_id IS NOT NULL OR front_app_name IS NOT NULL
+             THEN COALESCE(NULLIF(front_app_bundle_id, ''), front_app_name, '')
+             ELSE COALESCE(app_bundle_id, app_name, '')
+           END
+    FROM ts_snapshot
     WHERE capture_kind = 'screen' AND started_at_ms >= ? AND started_at_ms < ?
     ORDER BY started_at_ms ASC;
     """
@@ -136,10 +142,19 @@ extension DB {
     let sql = "SELECT app_name FROM ts_snapshot WHERE app_bundle_id = ? AND app_name IS NOT NULL ORDER BY started_at_ms DESC LIMIT 1;"
     var stmt: OpaquePointer?
     defer { sqlite3_finalize(stmt) }
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
-    sqlite3_bind_text(stmt, 1, app, -1, SQLITE_TRANSIENT)
-    guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
-    return sqlite3_column_text(stmt, 0).map { String(cString: $0) }
+    if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+      sqlite3_bind_text(stmt, 1, app, -1, SQLITE_TRANSIENT)
+      if sqlite3_step(stmt) == SQLITE_ROW, let cName = sqlite3_column_text(stmt, 0) {
+        return String(cString: cName)
+      }
+    }
+    var frontStmt: OpaquePointer?
+    defer { sqlite3_finalize(frontStmt) }
+    let frontSQL = "SELECT front_app_name FROM ts_snapshot WHERE front_app_bundle_id = ? AND front_app_name IS NOT NULL ORDER BY started_at_ms DESC LIMIT 1;"
+    guard sqlite3_prepare_v2(db, frontSQL, -1, &frontStmt, nil) == SQLITE_OK else { return nil }
+    sqlite3_bind_text(frontStmt, 1, app, -1, SQLITE_TRANSIENT)
+    guard sqlite3_step(frontStmt) == SQLITE_ROW else { return nil }
+    return sqlite3_column_text(frontStmt, 0).map { String(cString: $0) }
   }
 
   static func earliestScreenCaptureMs(db: OpaquePointer) -> Int64? {

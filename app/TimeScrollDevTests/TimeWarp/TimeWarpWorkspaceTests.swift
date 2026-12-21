@@ -118,6 +118,54 @@ struct TimeWarpWorkspaceTests {
     #expect(main.frame.contains(placed))
   }
 
+  /// Scaled from another display, a window near its top would land under the menu bar.
+  @Test func aPlacedWindowStaysClearOfTheMenuBarAndDock() {
+    let usable = ["main": CGRect(x: 0, y: 25, width: 1000, height: 705)]
+    let placed = TimeWarpWindowGeometry.placement(saved: CGRect(x: 1200, y: 0, width: 400, height: 300),
+                                                  savedDisplay: side, displays: [main], usable: usable)
+    #expect(placed == CGRect(x: 100, y: 25, width: 400, height: 300))
+    // Taller than the room there is: shrunk to fit it, not the whole display.
+    let tall = TimeWarpWindowGeometry.placement(saved: CGRect(x: 1000, y: 0, width: 400, height: 1000),
+                                                savedDisplay: side, displays: [main], usable: usable)
+    #expect(tall == CGRect(x: 0, y: 25, width: 400, height: 705))
+    // A display with no known usable area is used whole.
+    #expect(TimeWarpWindowGeometry.placement(saved: CGRect(x: 1200, y: 0, width: 400, height: 300),
+                                             savedDisplay: side, displays: [main], usable: ["other": .zero]).minY == 0)
+  }
+
+  @Test func screenAreasAreFlippedToTheTopLeftOrigin() {
+    // A 1000×800 primary display with a 25-point menu bar and a 70-point Dock.
+    #expect(TimeWarpUsableFrames.topLeft(CGRect(x: 0, y: 70, width: 1000, height: 705), primaryHeight: 800)
+      == CGRect(x: 0, y: 25, width: 1000, height: 705))
+    // A display above the primary one has positive AppKit y and negative top-left y.
+    #expect(TimeWarpUsableFrames.topLeft(CGRect(x: 0, y: 800, width: 1000, height: 600), primaryHeight: 800)
+      == CGRect(x: 0, y: -600, width: 1000, height: 600))
+  }
+
+  /// The sheet draws the displays connected now and each window where the restore will put it.
+  @Test func theRestoreLayoutIsOnTheDisplaysConnectedNow() {
+    func window(_ id: Int, _ frame: CGRect, on display: TimeWarpDisplay, fullScreen: Bool = false) -> TimeWarpWorkspace.Window {
+      TimeWarpWorkspace.Window(id: id, appBundleId: "com.a", appName: "A", title: nil, items: [], frame: frame,
+                               display: display, isFullScreen: fullScreen)
+    }
+    let saved = [window(0, CGRect(x: 100, y: 100, width: 400, height: 300), on: main),
+                 window(1, CGRect(x: 2000, y: 500, width: 1000, height: 500), on: side),
+                 window(2, side.frame, on: side, fullScreen: true)]
+    // The side display is gone.
+    let layout = TimeWarpRestoreLayout(windows: saved, displays: [main])
+    #expect(layout.bounds == main.frame)
+    #expect(layout.windows.map(\.id) == [0, 1, 2])
+    #expect(layout.windows[0].frame == CGRect(x: 100, y: 100, width: 400, height: 300))
+    #expect(layout.windows[1].frame == CGRect(x: 0, y: 300, width: 1000, height: 500))
+    #expect(layout.windows[2].frame == main.frame)
+    #expect(layout.windows.allSatisfy { main.frame.contains($0.frame) })
+
+    // Still connected: a full-screen window fills its own display.
+    #expect(TimeWarpRestoreLayout(windows: saved, displays: [main, side]).windows[2].frame == side.frame)
+    // No displays known: the windows as saved bound the drawing.
+    #expect(TimeWarpRestoreLayout(windows: Array(saved.prefix(1)), displays: []).bounds == saved[0].frame)
+  }
+
   @Test func scriptedWindowsMatchByPlaceThenName() {
     let frame = CGRect(x: 0, y: 25, width: 800, height: 600)
     let scripted = ["One", "Two"].map { TimeWarpScriptedWindow(frame: frame, name: $0, activeIndex: 0, urls: [], titles: []) }
@@ -182,6 +230,14 @@ struct TimeWarpWorkspaceTests {
     #expect(TimeWarpPointText.summary(windows: 1, items: 0) == "1 window")
     #expect(TimeWarpPointText.summary(windows: 3, items: 1) == "3 windows · 1 item")
     #expect(TimeWarpPointText.restoreResult(.init(restored: 4, notRestored: 1)) == "Restored 4 of 5 windows")
+  }
+
+  /// Without Accessibility no open window can be seen, so every saved one would be opened again.
+  @Test func restoringWithoutAccessibilityTriesNothingAndSaysWhy() async {
+    let result = await TimeWarpWorkspaceRestorer.restore([window(0, items: ["https://a.example"]), window(1)],
+                                                         isTrusted: { false })
+    #expect(result == .init(restored: 0, notRestored: 2, needsAccessibility: true))
+    #expect(TimeWarpPointText.restoreResult(result) == "Restoring windows needs Accessibility access")
   }
 
   /// Safari's Apple Events list private windows too. One at a normal window's place is left out

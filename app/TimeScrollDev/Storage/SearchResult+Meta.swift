@@ -4,6 +4,7 @@ extension SearchResult {
     self.init(id: meta.id, startedAtMs: meta.startedAtMs, endedAtMs: meta.endedAtMs, path: meta.path,
               appBundleId: meta.appBundleId, appName: meta.appName, thumbPath: meta.thumbPath,
               captureKind: meta.captureKind, audioSourceKind: meta.audioSourceKind,
-              audioAssetId: meta.audioAssetId, audioDurationMs: meta.audioDurationMs, content: "")
+              audioAssetId: meta.audioAssetId, audioDurationMs: meta.audioDurationMs, content: "",
+              displayKey: meta.displayKey)
   }
 }

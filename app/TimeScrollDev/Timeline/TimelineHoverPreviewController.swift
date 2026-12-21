@@ -6,62 +6,98 @@ import AppKit
 @MainActor
 final class TimelineHoverPreviewController {
     private let popover = NSPopover()
-    private var lastPreviewIndex: Int? = nil
+    private var lastPreviewKey: String? = nil
+    private var pendingPreviewKey: String? = nil
+    private var loadGeneration: UInt64 = 0
     private var hoverThrottle: Date = .distantPast
     private var loadingTimer: DispatchWorkItem?
     private var previewDebounce: DispatchWorkItem?
-    private var pendingPreviewIndex: Int? = nil
     private var previewViewModel = HoverPreviewViewModel()
 
     /// Shows the preview for the row at `index`, or moves an open one to `point` (in `view`).
     /// `meta` is asked again when the debounced load runs, since the rows may have changed.
-    func hover(index idx: Int, at p: NSPoint, in view: NSView, meta: @escaping (Int) -> SnapshotMeta?) {
-        // Throttle popover repositioning
+    func hover(index idx: Int, at p: NSPoint, in view: NSView, displayName: @escaping (SnapshotMeta) -> String? = { _ in nil }, meta: @escaping (Int) -> SnapshotMeta?) {
+        repositionOrShow(at: p, in: view)
+
+        let key = "single:\(idx)"
+        if pendingPreviewKey != key {
+            pendingPreviewKey = key
+            previewDebounce?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.pendingPreviewKey == key else { return }
+                self.lastPreviewKey = key
+                guard let meta = meta(idx) else { return }
+                self.loadPreview(meta: meta, displayName: displayName(meta))
+            }
+            previewDebounce = work
+            let delay: Double = lastPreviewKey == nil ? 0 : 0.12
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    /// Shows a side-by-side preview for all active displays at `timeMs` while browsing in `All` mode.
+    func hoverMultiDisplay(frames: [ResolvedDisplayFrame],
+                           at p: NSPoint,
+                           in view: NSView,
+                           timeMs: Int64,
+                           highlightedDisplayKey: String?,
+                           resolveFrames: @escaping () -> [ResolvedDisplayFrame]) {
+        repositionOrShow(at: p, in: view)
+
+        let signature = frames.prefix(4).map { "\($0.display.key):\($0.meta.id)" }.joined(separator: "|")
+        let key = "multi:\(signature):\(highlightedDisplayKey ?? "")"
+        if pendingPreviewKey != key {
+            pendingPreviewKey = key
+            previewDebounce?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.pendingPreviewKey == key else { return }
+                self.lastPreviewKey = key
+                let currentFrames = resolveFrames()
+                guard currentFrames.count > 1 else {
+                    if let first = currentFrames.first {
+                        self.loadPreview(meta: first.meta, displayName: first.label)
+                    }
+                    return
+                }
+                self.loadMultiDisplayPreview(frames: currentFrames, timeMs: timeMs, highlightedDisplayKey: highlightedDisplayKey)
+            }
+            previewDebounce = work
+            let delay: Double = lastPreviewKey == nil ? 0 : 0.12
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func repositionOrShow(at p: NSPoint, in view: NSView) {
         let now = Date()
         let shouldReposition = now.timeIntervalSince(hoverThrottle) >= 0.05
 
-        // Show or reposition popover at mouse location
         if !popover.isShown {
             showPopover(at: p, in: view)
             hoverThrottle = now
         } else if shouldReposition {
-            // Move the open popover instead of closing and rebuilding it on every mouse move.
             popover.positioningRect = popoverAnchor(at: p, in: view)
             hoverThrottle = now
-        }
-
-        // Debounce switching to new preview index
-        if pendingPreviewIndex != idx {
-            pendingPreviewIndex = idx
-            previewDebounce?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self = self else { return }
-                guard self.pendingPreviewIndex == idx else { return }
-                self.lastPreviewIndex = idx
-                guard let meta = meta(idx) else { return }
-                self.loadPreview(for: idx, meta: meta)
-            }
-            previewDebounce = work
-            // If this is the first preview, show immediately; otherwise debounce
-            let delay: Double = lastPreviewIndex == nil ? 0 : 0.12
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
     }
 
     /// The cursor is over nothing that has a preview.
     func close() {
         previewDebounce?.cancel()
+        loadingTimer?.cancel()
+        loadingTimer = nil
+        loadGeneration &+= 1
         popover.performClose(nil)
-        lastPreviewIndex = nil
-        pendingPreviewIndex = nil
+        lastPreviewKey = nil
+        pendingPreviewKey = nil
     }
 
     func dismiss() {
         // Called for every scroll tick; do nothing unless a preview is open or pending.
-        guard popover.isShown || lastPreviewIndex != nil || pendingPreviewIndex != nil else { return }
+        guard popover.isShown || lastPreviewKey != nil || pendingPreviewKey != nil else { return }
         popover.performClose(nil)
-        lastPreviewIndex = nil
-        pendingPreviewIndex = nil
+        lastPreviewKey = nil
+        pendingPreviewKey = nil
+        loadGeneration &+= 1
         loadingTimer?.cancel()
         loadingTimer = nil
         previewDebounce?.cancel()
@@ -105,7 +141,7 @@ final class TimelineHoverPreviewController {
     }
 
     private var hoverPopoverSize: NSSize {
-        NSSize(width: SessionHoverContent.width, height: HoverPreviewViewModel.baseHeight + (previewViewModel.sessionContent?.height ?? 0))
+        NSSize(width: previewViewModel.popoverWidth, height: previewViewModel.popoverHeight)
     }
 
     private func popoverAnchor(at point: NSPoint, in view: NSView) -> NSRect {
@@ -113,13 +149,58 @@ final class TimelineHoverPreviewController {
         return NSRect(x: clampedX, y: 0, width: 1, height: 1)
     }
 
-    private func loadPreview(for index: Int, meta: SnapshotMeta) {
-        let url = URL(fileURLWithPath: meta.path)
-        let ext = url.pathExtension.lowercased()
-
-        // Cancel any pending loading timer
+    private func loadMultiDisplayPreview(frames: [ResolvedDisplayFrame], timeMs: Int64, highlightedDisplayKey: String?) {
         loadingTimer?.cancel()
         loadingTimer = nil
+        loadGeneration &+= 1
+        let gen = loadGeneration
+
+        let items = frames.map { frame -> MultiDisplayHoverItem in
+            let cachedIcon = frame.meta.appBundleId.flatMap { AppIconCache.shared.cachedIcon(for: $0) }
+            return MultiDisplayHoverItem(
+                id: frame.display.key,
+                label: frame.label,
+                appName: frame.meta.appName ?? frame.meta.appBundleId ?? "Unknown",
+                appIcon: cachedIcon,
+                thumbnail: nil,
+                isLoading: true,
+                isHighlighted: frame.display.key == highlightedDisplayKey
+            )
+        }
+        previewViewModel.updateMultiDisplay(items: items, date: Date(timeIntervalSince1970: TimeInterval(timeMs) / 1000))
+        if popover.isShown { popover.contentSize = hoverPopoverSize }
+
+        let visibleFrames = Array(frames.prefix(4))
+        let timer = DispatchWorkItem { [weak self] in
+            guard let self = self, self.loadGeneration == gen else { return }
+            for frame in visibleFrames {
+                self.previewViewModel.setMultiDisplayLoading(false, for: frame.display.key)
+            }
+        }
+        loadingTimer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: timer)
+
+        for frame in visibleFrames {
+            let key = frame.display.key
+            let meta = frame.meta
+            if let bundleId = meta.appBundleId, AppIconCache.shared.needsLoad(for: bundleId) {
+                AppIconCache.shared.loadIconAsync(for: bundleId) { [weak self] icon in
+                    guard let self = self, self.loadGeneration == gen, let icon else { return }
+                    self.previewViewModel.setMultiDisplayAppIcon(icon, for: key)
+                }
+            }
+            loadThumbnail(for: meta, maxPixel: 180) { [weak self] img in
+                guard let self = self, self.loadGeneration == gen else { return }
+                self.previewViewModel.setMultiDisplayThumbnail(img, for: key)
+            }
+        }
+    }
+
+    private func loadPreview(meta: SnapshotMeta, displayName: String?) {
+        loadingTimer?.cancel()
+        loadingTimer = nil
+        loadGeneration &+= 1
+        let gen = loadGeneration
 
         let date = Date(timeIntervalSince1970: TimeInterval(meta.startedAtMs)/1000)
         let initialIcon: NSImage? = {
@@ -137,14 +218,16 @@ final class TimelineHoverPreviewController {
             thumbnail: nil,
             appIcon: initialIcon,
             appName: meta.appName ?? meta.audioSourceKind?.displayName ?? meta.appBundleId ?? "Unknown",
+            displayName: displayName,
             date: date,
             isLoading: meta.captureKind != .audio
         )
+        if popover.isShown { popover.contentSize = hoverPopoverSize }
 
         if let bundleId = meta.appBundleId,
            AppIconCache.shared.needsLoad(for: bundleId) {
             AppIconCache.shared.loadIconAsync(for: bundleId) { [weak self] icon in
-                guard let self = self, self.lastPreviewIndex == index else { return }
+                guard let self = self, self.loadGeneration == gen else { return }
                 guard let icon else { return }
                 self.previewViewModel.appIcon = icon
             }
@@ -155,42 +238,45 @@ final class TimelineHoverPreviewController {
             return
         }
 
-        // After 500ms, if still no image, show "No preview"
         let timer = DispatchWorkItem { [weak self] in
-            guard let self = self, self.lastPreviewIndex == index else { return }
+            guard let self = self, self.loadGeneration == gen else { return }
             self.previewViewModel.setLoading(false)
         }
         loadingTimer = timer
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: timer)
 
+        loadThumbnail(for: meta, maxPixel: 220) { [weak self] img in
+            guard let self = self, self.loadGeneration == gen else { return }
+            self.loadingTimer?.cancel()
+            self.previewViewModel.setThumbnail(img)
+        }
+    }
+
+    private func loadThumbnail(for meta: SnapshotMeta, maxPixel: CGFloat, completion: @escaping @MainActor (NSImage?) -> Void) {
+        let url = URL(fileURLWithPath: meta.path)
+        let ext = url.pathExtension.lowercased()
+
         func loadMainImage() {
-            ThumbnailCache.shared.thumbnailAsync(for: url, maxPixel: 220) { [weak self] img in
-                guard let self = self, self.lastPreviewIndex == index else { return }
-                self.loadingTimer?.cancel()
-                self.previewViewModel.setThumbnail(img)
+            ThumbnailCache.shared.thumbnailAsync(for: url, maxPixel: maxPixel) { img in
+                completion(img)
             }
         }
 
         func loadVideoFrame() {
-            ThumbnailCache.shared.hevcThumbnail(for: url, startedAtMs: meta.startedAtMs, maxPixel: 220) { [weak self] img in
-                guard let self = self, self.lastPreviewIndex == index else { return }
+            ThumbnailCache.shared.hevcThumbnail(for: url, startedAtMs: meta.startedAtMs, maxPixel: maxPixel) { img in
                 if let img = img {
-                    self.loadingTimer?.cancel()
-                    self.previewViewModel.setThumbnail(img)
+                    completion(img)
                 } else {
                     loadMainImage()
                 }
             }
         }
 
-        // Prefer poster thumbnail
         if let t = meta.thumbPath {
-            ThumbnailCache.shared.thumbnailAsync(for: URL(fileURLWithPath: t), maxPixel: 220) { [weak self] img in
-                guard let self = self, self.lastPreviewIndex == index else { return }
+            ThumbnailCache.shared.thumbnailAsync(for: URL(fileURLWithPath: t), maxPixel: maxPixel) { img in
                 if let img = img {
-                    self.loadingTimer?.cancel()
-                    self.previewViewModel.setThumbnail(img)
-                } else if ["mov","mp4","tse"].contains(ext) {
+                    completion(img)
+                } else if ["mov", "mp4", "tse"].contains(ext) {
                     loadVideoFrame()
                 } else {
                     loadMainImage()
@@ -199,13 +285,11 @@ final class TimelineHoverPreviewController {
             return
         }
 
-        // Video: use HEVC extractor
-        if ["mov","mp4","tse"].contains(ext) {
+        if ["mov", "mp4", "tse"].contains(ext) {
             loadVideoFrame()
             return
         }
 
-        // Image: use async thumbnail
         loadMainImage()
     }
 }

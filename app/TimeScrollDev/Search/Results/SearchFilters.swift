@@ -7,6 +7,7 @@ struct SearchFilters: Equatable {
   var appBundleIds: Set<String> = []
   var captureKinds: Set<CaptureKind> = []
   var audioSourceKinds: Set<AudioSourceKind> = []
+  var displayKeys: Set<String> = []
 
   /// The Type filter's choices.
   enum Media: CaseIterable {

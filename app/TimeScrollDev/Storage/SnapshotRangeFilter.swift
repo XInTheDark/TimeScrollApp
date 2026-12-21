@@ -7,6 +7,7 @@ struct SnapshotRangeFilter: Equatable, Sendable {
   var appBundleIds: [String] = []
   var captureKinds: [CaptureKind] = []
   var audioSourceKinds: [AudioSourceKind] = []
+  var displayKeys: [String] = []
 
   /// Time Warp records belong to screen time; a filter for audio alone leaves them.
   var includesTimeWarpRecords: Bool {
@@ -14,7 +15,7 @@ struct SnapshotRangeFilter: Equatable, Sendable {
   }
 
   var isFiltered: Bool {
-    !appBundleIds.isEmpty || !captureKinds.isEmpty || !audioSourceKinds.isEmpty
+    !appBundleIds.isEmpty || !captureKinds.isEmpty || !audioSourceKinds.isEmpty || !displayKeys.isEmpty
   }
 
   /// A `WHERE` condition on `ts_snapshot`, with values quoted because the batch statements run
@@ -24,6 +25,7 @@ struct SnapshotRangeFilter: Equatable, Sendable {
     if !appBundleIds.isEmpty { parts.append("app_bundle_id IN (\(Self.quoted(appBundleIds)))") }
     if !captureKinds.isEmpty { parts.append("capture_kind IN (\(Self.quoted(captureKinds.map(\.rawValue))))") }
     if !audioSourceKinds.isEmpty { parts.append("source_kind IN (\(Self.quoted(audioSourceKinds.map(\.rawValue))))") }
+    if !displayKeys.isEmpty { parts.append("(capture_kind != 'screen' OR display_key IN (\(Self.quoted(displayKeys))))") }
     return parts.joined(separator: " AND ")
   }
 

@@ -11,6 +11,7 @@ enum MCPActivityTool {
         `recorded_seconds` is time TimeScroll has screen captures for, not time at the Mac: do not report it as hours worked.
         Long ranges are rounded outward to whole quarter hours or whole days; `from` and `to` in the result say what was covered.
         Sessions are left out for ranges longer than 7 days, and a range may be at most 31 days.
+        `days_without_recording` is about the part of each day inside the range: a day only partly covered may have recordings outside it.
         Each session has a `link` that opens TimeScroll at its start; give it to the user when you cite a session.
         """
 

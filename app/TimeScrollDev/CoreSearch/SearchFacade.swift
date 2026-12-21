@@ -30,6 +30,24 @@ public struct RowOut {
     /// When and in which app the snapshot was taken, for annotating the row.
     public let startedAtMs: Int64
     public let appBundleId: String?
+    /// Human-readable display label when multiple displays are present in the database.
+    public let display: String?
+
+    public init(timeISO8601: String,
+                app: String,
+                ocrText: String,
+                imageJPEG: Data?,
+                startedAtMs: Int64,
+                appBundleId: String?,
+                display: String? = nil) {
+        self.timeISO8601 = timeISO8601
+        self.app = app
+        self.ocrText = ocrText
+        self.imageJPEG = imageJPEG
+        self.startedAtMs = startedAtMs
+        self.appBundleId = appBundleId
+        self.display = display
+    }
 }
 
 public final class SearchFacade {
@@ -80,6 +98,9 @@ public final class SearchFacade {
                                             limit: limit, offset: 0)
         }
 
+        let displays = (try? DB.shared.allDisplays()) ?? []
+        let displayLabels: [String: String] = displays.count > 1 ? DisplayInfo.labels(for: displays) : [:]
+
         let results = rows.enumerated().map { index, r in
             let ts = Self.isoF.string(from: Date(timeIntervalSince1970: TimeInterval(r.startedAtMs)/1000))
             let app = r.appName ?? r.appBundleId ?? "Unknown"
@@ -91,8 +112,9 @@ public final class SearchFacade {
                 let maxPixel = min(Self.maxImageMaxPixel, max(Self.minImageMaxPixel, a.imageMaxPixel ?? Self.defaultImageMaxPixel))
                 jpeg = Self.imageJPEG(for: r, maxPixel: maxPixel)
             }
+            let displayLabel = r.displayKey.flatMap { displayLabels[$0] }
             return RowOut(timeISO8601: ts, app: app, ocrText: String(content), imageJPEG: jpeg,
-                          startedAtMs: r.startedAtMs, appBundleId: r.appBundleId)
+                          startedAtMs: r.startedAtMs, appBundleId: r.appBundleId, display: displayLabel)
         }
         guard VaultMediaAccess.isCurrent(access, for: accessURL) else {
             throw NSError(domain: "TimeScroll.Vault", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vault locked during search."])

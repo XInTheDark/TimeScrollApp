@@ -35,6 +35,7 @@ extension DB {
                      endMs: Int64? = nil,
                      captureKinds: [CaptureKind]? = nil,
                      audioSourceKinds: [AudioSourceKind]? = nil,
+                     displayKeys: [String]? = nil,
                      newestFirst: Bool = true,
                      limit: Int = 1000,
                      offset: Int = 0) throws -> [SnapshotMeta] {
@@ -46,6 +47,7 @@ extension DB {
                                      endMs: endMs,
                                      captureKinds: captureKinds,
                                      audioSourceKinds: audioSourceKinds,
+                                     displayKeys: displayKeys,
                                      limit: limit,
                                      offset: offset,
                                      includeContent: false)
@@ -103,7 +105,7 @@ extension DB {
         let byId = try onReadQueueSync { db -> [Int64: SearchResult] in
             let placeholders = Array(repeating: "?", count: snapshotIds.count).joined(separator: ",")
             let sql = """
-            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms
+            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key
             FROM ts_snapshot s
             LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id
             WHERE s.id IN (\(placeholders));
@@ -133,13 +135,14 @@ extension DB {
                                endMs: Int64?,
                                captureKinds: [CaptureKind]?,
                                audioSourceKinds: [AudioSourceKind]?,
+                               displayKeys: [String]? = nil,
                                limit: Int,
                                offset: Int,
                                includeContent: Bool) throws -> [SearchRowUnified] {
         try onReadQueueSync { db in
             guard !ftsParts.isEmpty else { return [] }
             var sql = """
-            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms
+            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key
             FROM ts_snapshot s
             LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id
             WHERE 1=1
@@ -170,7 +173,8 @@ extension DB {
             appendCaptureFilterSQL(to: &sql,
                                    alias: "s",
                                    captureKinds: captureKinds,
-                                   audioSourceKinds: audioSourceKinds)
+                                   audioSourceKinds: audioSourceKinds,
+                                   displayKeys: displayKeys)
             sql += " ORDER BY s.started_at_ms \(newestFirst ? "DESC" : "ASC") LIMIT ? OFFSET ?;"
 
             var stmt: OpaquePointer?
@@ -186,7 +190,8 @@ extension DB {
             bindCaptureFilters(stmt: stmt,
                                index: &idx,
                                captureKinds: captureKinds,
-                               audioSourceKinds: audioSourceKinds)
+                               audioSourceKinds: audioSourceKinds,
+                               displayKeys: displayKeys)
             sqlite3_bind_int(stmt, idx, Int32(limit)); idx += 1
             sqlite3_bind_int(stmt, idx, Int32(offset))
             var rows: [SearchRowUnified] = []
@@ -203,6 +208,7 @@ extension DB {
                                                  audioSourceKind: row.audioSourceKind,
                                                  audioAssetId: row.audioAssetId,
                                                  audioDurationMs: row.audioDurationMs,
+                                                 displayKey: row.displayKey,
                                                  content: includeContent ? "" : nil))
                 }
             }

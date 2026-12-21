@@ -22,6 +22,20 @@ struct SearchKeyCommandTests {
     #expect(results(125, .option) == nil)
   }
 
+  /// Return searches for what is typed; once the results are for exactly that, it opens the
+  /// selected one instead of running the same search again.
+  @Test func returnOpensTheSelectedResultOnceTheTypedSearchIsShowing() {
+    func typed(_ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags = []) -> SearchKeyCommand? {
+      SearchKeyCommand.inResults(keyCode: keyCode, modifiers: modifiers, isTyping: true, showsTypedSearch: true)
+    }
+    #expect(typed(36) == .activate)
+    #expect(typed(76) == .activate)
+    // The other keys still belong to the text field.
+    for key: UInt16 in [123, 124, 49] { #expect(typed(key) == nil) }
+    #expect(typed(36, .command) == nil)
+    #expect(typed(8, .command) == nil)
+  }
+
   @Test func typingKeepsEverythingButUpDownAndEscape() {
     #expect(results(125, typing: true) == .nextResult)
     #expect(results(53, typing: true) == .back)

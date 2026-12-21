@@ -26,6 +26,36 @@ struct MCPScreenAtHandlerTests {
     .init(timeMs: timeMs, toleranceSeconds: tolerance, includeImage: image, imageMaxPixel: maxPixel)
   }
 
+  /// A time that hasn't come yet: capture still running vouches for now, not for then.
+  @Test func aFutureTimeIsNotAnsweredAsAnUnchangedScreen() {
+    let now = Self.t
+    let last = capture(1, at: now - 40 * Self.minute)
+    func handler(ranUntil end: Int64) -> MCPScreenAtHandler {
+      MCPScreenAtHandler(sources: .init(
+        captureAtOrBefore: { time in last.startedAtMs <= time ? last : nil },
+        captureAfter: { _ in nil },
+        // An open session has no end, so it covers any time asked about.
+        captureRan: { from, to in from >= last.startedAtMs && to <= end },
+        text: { _ in "" }, place: { _ in nil }, imageJPEG: { _, _ in nil },
+        nowMs: { now }))
+    }
+    let aYearAhead = handler(ranUntil: .max).reply(to: request(at: now + 365 * 24 * 60 * Self.minute))
+    #expect(aYearAhead.screen == nil)
+    #expect(aYearAhead.nearestBefore == MCPTime.iso(last.startedAtMs))
+
+    // Within the tolerance of now it is the present, checked up to now.
+    let justAhead = handler(ranUntil: now).reply(to: request(at: now + 2 * Self.minute))
+    #expect(justAhead.screen?.screenUnchanged == true)
+  }
+
+  /// A helper that asks for more than the tool allows is held to the limit, not trusted with it.
+  @Test func anOversizedToleranceIsHeldToTheLimit() {
+    let captures = [capture(1, at: Self.t - 2 * 60 * Self.minute)]
+    #expect(handler(captures).reply(to: request(tolerance: .max)).screen == nil)
+    #expect(handler(captures).reply(to: request(tolerance: -5)).screen == nil)
+    #expect(handler([capture(1, at: Self.t - 59 * Self.minute)]).reply(to: request(tolerance: .max)).screen != nil)
+  }
+
   @Test func theLastCaptureBeforeTheTimeIsReturned() {
     let reply = handler([capture(1, at: Self.t - 10 * Self.minute), capture(2, at: Self.t - 2 * Self.minute), capture(3, at: Self.t + 1_000)])
       .reply(to: request())

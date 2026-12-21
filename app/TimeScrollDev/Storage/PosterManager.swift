@@ -3,9 +3,9 @@ import Foundation
 enum PosterManager {
     private static let fm = FileManager.default
 
-    static func cleanupSegment(startMs: Int64, endMs: Int64) {
-        // Fetch rows that still have posters in this time window
-        let rows = (try? DB.shared.rowsWithThumbs(startMs: startMs, endMs: endMs)) ?? []
+    static func cleanupSegment(startMs: Int64, endMs: Int64, segmentStem: String? = nil) {
+        // Fetch rows that still have posters for this closed segment (never another display's live segment).
+        let rows = (try? DB.shared.rowsWithThumbs(startMs: startMs, endMs: endMs, segmentStem: segmentStem)) ?? []
         guard !rows.isEmpty else { return }
         StoragePaths.withSecurityScope {
             for (id, path) in rows {

@@ -28,6 +28,8 @@ final class SearchResultsModel: ObservableObject {
   @Published private(set) var exactWordCount: String?
   /// Matches hidden by the filters, when they hid everything.
   @Published private(set) var countWithoutFilters: String?
+  /// Display labels keyed by `displayKey`, populated only when history spans multiple displays.
+  @Published private(set) var displayLabelsByKey: [String: String] = [:]
 
   /// Screens read before pausing until the list is scrolled to its end.
   static let screensPerStep = 1_024
@@ -57,6 +59,14 @@ final class SearchResultsModel: ObservableObject {
     return screens[screenIndex]
   }
 
+  func displayLabel(for screen: SnapshotMeta?) -> String? {
+    guard displayLabelsByKey.count > 1,
+          let screen,
+          screen.captureKind == .screen,
+          let key = screen.displayKey else { return nil }
+    return displayLabelsByKey[key]
+  }
+
   /// Starts a search. The previous results stay until the first new ones arrive.
   func run(_ criteria: SearchCriteria) {
     task?.cancel()
@@ -70,7 +80,19 @@ final class SearchResultsModel: ObservableObject {
     isExhausted = false
     exactWordCount = nil
     countWithoutFilters = nil
+    refreshDisplayLabels()
     start(replacing: true)
+  }
+
+  private func refreshDisplayLabels() {
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      let displays = (try? DB.shared.allDisplays()) ?? []
+      let labels = displays.count > 1 ? DisplayInfo.labels(for: displays) : [:]
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.displayLabelsByKey != labels else { return }
+        self.displayLabelsByKey = labels
+      }
+    }
   }
 
   /// Back to results that were left showing. The same search keeps its list and selection; one

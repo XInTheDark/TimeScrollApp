@@ -16,35 +16,88 @@ struct MCPScreenAtHandler {
         /// The page, file or window in front, or nil when the user has not allowed that over MCP.
         var place: (ScreenCaptureRef) -> MCPBridge.Place?
         var imageJPEG: (ScreenCaptureRef, _ maxPixel: Int?) -> Data?
+        /// Multi-display lookup returning the latest capture per active display at or before `timeMs`.
+        var capturesByDisplayAtOrBefore: ((Int64) -> [ScreenCaptureRef])? = nil
+        /// Display key to human-readable label map for multi-display responses.
+        var displayLabels: () -> [String: String] = { [:] }
+        var nowMs: () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
     }
+
+    /// The most the tool allows; a request from a helper that asks for more is held to it.
+    static let maxToleranceSeconds = 3_600
 
     static let ocrCharacterLimit = 50_000
     let sources: Sources
 
     func reply(to request: MCPBridge.ScreenAtRequest) -> MCPBridge.ScreenAtReply {
         var reply = MCPBridge.ScreenAtReply(requestedTime: MCPTime.iso(request.timeMs))
-        let before = sources.captureAtOrBefore(request.timeMs)
-        guard let capture = before, let unchanged = standsFor(capture, request: request) else {
-            reply.nearestBefore = before.map { MCPTime.iso($0.startedAtMs) }
+        let candidates: [ScreenCaptureRef]
+        if let multi = sources.capturesByDisplayAtOrBefore {
+            candidates = multi(request.timeMs)
+        } else if let single = sources.captureAtOrBefore(request.timeMs) {
+            candidates = [single]
+        } else {
+            candidates = []
+        }
+
+        let standing: [(capture: ScreenCaptureRef, unchanged: Bool)] = candidates.compactMap { capture in
+            guard let unchanged = standsFor(capture, request: request) else { return nil }
+            return (capture, unchanged)
+        }
+
+        guard !standing.isEmpty else {
+            let latestBefore = candidates.max(by: { $0.startedAtMs < $1.startedAtMs }) ?? sources.captureAtOrBefore(request.timeMs)
+            reply.nearestBefore = latestBefore.map { MCPTime.iso($0.startedAtMs) }
             reply.nearestAfter = sources.captureAfter(request.timeMs).map { MCPTime.iso($0.startedAtMs) }
             return reply
         }
-        reply.screen = .init(time: MCPTime.iso(capture.startedAtMs),
-                             link: TimeScrollLink.moment(capture.startedAtMs),
-                             secondsFromRequest: Int((request.timeMs - capture.startedAtMs) / 1000),
-                             screenUnchanged: unchanged,
-                             app: capture.appName ?? capture.appBundleId ?? "Unknown",
-                             place: sources.place(capture),
-                             ocrText: String(sources.text(capture).prefix(Self.ocrCharacterLimit)),
-                             imageJPEG: request.includeImage ? sources.imageJPEG(capture, request.imageMaxPixel) : nil)
+
+        // Most recent capture leads as `reply.screen` for backwards compatibility with single-screen clients;
+        // any additional simultaneous displays follow in `additionalScreens`.
+        let ordered = standing.sorted { lhs, rhs in
+            if lhs.capture.startedAtMs != rhs.capture.startedAtMs {
+                return lhs.capture.startedAtMs > rhs.capture.startedAtMs
+            }
+            return lhs.capture.id > rhs.capture.id
+        }
+        let isMultiDisplay = ordered.count > 1
+        let labels = isMultiDisplay ? sources.displayLabels() : [:]
+
+        func buildScreen(_ entry: (capture: ScreenCaptureRef, unchanged: Bool)) -> MCPBridge.ScreenAtReply.Screen {
+            let capture = entry.capture
+            let displayLabel: String? = isMultiDisplay
+                ? (capture.displayKey.flatMap { labels[$0] } ?? capture.displayKey)
+                : nil
+            return .init(
+                time: MCPTime.iso(capture.startedAtMs),
+                link: TimeScrollLink.moment(capture.startedAtMs),
+                secondsFromRequest: Int((request.timeMs - capture.startedAtMs) / 1000),
+                screenUnchanged: entry.unchanged,
+                app: capture.appName ?? capture.appBundleId ?? "Unknown",
+                display: displayLabel,
+                place: sources.place(capture),
+                ocrText: String(sources.text(capture).prefix(Self.ocrCharacterLimit)),
+                imageJPEG: request.includeImage ? sources.imageJPEG(capture, request.imageMaxPixel) : nil
+            )
+        }
+
+        reply.screen = buildScreen(ordered[0])
+        if ordered.count > 1 {
+            reply.additionalScreens = ordered.dropFirst().map(buildScreen)
+        }
         return reply
     }
 
     /// Nil when the capture is too old to stand for the requested time; otherwise whether it
     /// counts only because the screen did not change.
     private func standsFor(_ capture: ScreenCaptureRef, request: MCPBridge.ScreenAtRequest) -> Bool? {
-        if request.timeMs - capture.startedAtMs <= Int64(request.toleranceSeconds) * 1000 { return false }
-        return sources.captureRan(capture.startedAtMs, request.timeMs) ? true : nil
+        let toleranceMs = Int64(min(max(0, request.toleranceSeconds), Self.maxToleranceSeconds)) * 1000
+        if request.timeMs - capture.startedAtMs <= toleranceMs { return false }
+        // Capture still running says the screen is unchanged up to now, and nothing about a time
+        // that hasn't come yet.
+        let nowMs = sources.nowMs()
+        guard request.timeMs - nowMs <= toleranceMs else { return nil }
+        return sources.captureRan(capture.startedAtMs, min(request.timeMs, nowMs)) ? true : nil
     }
 }
 
@@ -73,6 +126,11 @@ extension MCPScreenAtHandler.Sources {
             },
             imageJPEG: { capture, maxPixel in
                 SearchFacade.imageJPEG(path: capture.path, startedAtMs: capture.startedAtMs, maxPixel: maxPixel)
+            },
+            capturesByDisplayAtOrBefore: { (try? DB.shared.screenCapturesByDisplay(atOrBeforeMs: $0)) ?? [] },
+            displayLabels: {
+                let displays = (try? DB.shared.allDisplays()) ?? []
+                return DisplayInfo.labels(for: displays)
             })
     }
 }

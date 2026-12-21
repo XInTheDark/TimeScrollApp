@@ -11,10 +11,10 @@ struct TimelapseStorageTests {
     let handle = try #require(db)
     defer { sqlite3_close(handle) }
     #expect(sqlite3_exec(handle, """
-      CREATE TABLE ts_snapshot(id INTEGER PRIMARY KEY, started_at_ms INTEGER, path TEXT, format TEXT, capture_kind TEXT, width INTEGER, height INTEGER, thumb_path TEXT);
-      INSERT INTO ts_snapshot VALUES(1, 1000, 'a.png', 'png', 'screen', 1920, 1080, NULL), (2, 1000, 'b.mov', 'hevc', 'screen', 1920, 1080, NULL),
-      (3, 2000, 'audio', NULL, 'audio', NULL, NULL, NULL), (4, 3000, 'c.tse', 'hevc', 'screen', 2560, 1440, NULL),
-      (5, 4000, 'later.png', 'png', 'screen', 640, 480, NULL), (6, 1000, 'new.png', 'png', 'screen', 1920, 1080, NULL);
+      CREATE TABLE ts_snapshot(id INTEGER PRIMARY KEY, started_at_ms INTEGER, path TEXT, format TEXT, capture_kind TEXT, width INTEGER, height INTEGER, thumb_path TEXT, display_key TEXT);
+      INSERT INTO ts_snapshot VALUES(1, 1000, 'a.png', 'png', 'screen', 1920, 1080, NULL, 'disp-1'), (2, 1000, 'b.mov', 'hevc', 'screen', 1920, 1080, NULL, 'disp-2'),
+      (3, 2000, 'audio', NULL, 'audio', NULL, NULL, NULL, NULL), (4, 3000, 'c.tse', 'hevc', 'screen', 2560, 1440, NULL, 'disp-1'),
+      (5, 4000, 'later.png', 'png', 'screen', 640, 480, NULL, 'disp-1'), (6, 1000, 'new.png', 'png', 'screen', 1920, 1080, NULL, 'disp-1');
       """, nil, nil, nil) == SQLITE_OK)
     func page(_ after: TimelapseFrame?) throws -> [TimelapseFrame] {
       try DB.timelapseFrames(fromMs: 1000, toMs: 3000, throughID: 5, after: after, limit: 1, db: handle)

@@ -47,6 +47,10 @@ final class FrameOutput: NSObject, SCStreamOutput {
     var lastTextAnchor: (id: Int64, fingerprint: TextFingerprint, lines: Set<String>)?
     /// Global bounds of the captured display, used to place Accessibility text boxes.
     let displayBounds: CGRect
+    /// Stable identity and metadata for the display this stream captures.
+    let displayInfo: DisplayInfo?
+    /// Optional per-display app resolver (only active during multi-display capture).
+    let displayAppResolver: DisplayAppResolver?
     /// Accessibility text per window on this display, reused while a window is unchanged on screen.
     let axTextCache = AXWindowTextCache()
     /// Apps read on this display in recent captures, for when Direct mode may ask for their tree.
@@ -75,12 +79,16 @@ final class FrameOutput: NSObject, SCStreamOutput {
     init(onSnapshot: @escaping (URL, Int64) -> Void,
          hevcStore: HEVCVideoStore,
          displayBounds: CGRect,
+         displayInfo: DisplayInfo? = nil,
+         displayAppResolver: DisplayAppResolver? = nil,
          isActiveDisplay: (() -> Bool)? = nil,
          excludedAppGate: ExcludedAppGate? = nil,
          onProbeIntervalChanged: @escaping (CFTimeInterval) -> Void = { _ in }) {
         self.onSnapshot = onSnapshot
         self.hevcStore = hevcStore
         self.displayBounds = displayBounds
+        self.displayInfo = displayInfo
+        self.displayAppResolver = displayAppResolver
         self.isActiveDisplay = isActiveDisplay
         self.excludedAppGate = excludedAppGate
         self.onProbeIntervalChanged = onProbeIntervalChanged
@@ -170,10 +178,28 @@ final class FrameOutput: NSObject, SCStreamOutput {
             return
         }
 
+        // Resolve app attribution and per-display context once on the output queue.
+        let frontTracker = AppActivityTracker.shared
+        let frontInfo = frontTracker.current()
+        let frontmostPID = frontTracker.currentProcessIdentifier
+        let resolvedApp: (bundleId: String?, name: String?)
+        let frontContext: String
+        if let resolver = displayAppResolver {
+            let blacklist = Set((defaults.array(forKey: "settings.blacklistBundleIds") as? [String]) ?? [])
+            let resolved = resolver.resolve(for: displayBounds,
+                                            frontmost: frontInfo,
+                                            frontmostPID: frontmostPID,
+                                            blacklistedBundleIds: blacklist)
+            resolvedApp = (resolved.bundleId, resolved.name)
+            frontContext = Self.displayContextKey(resolved: resolved, frontmostPID: frontmostPID)
+        } else {
+            resolvedApp = frontInfo
+            frontContext = Self.frontContextKey()
+        }
+
         // Compute signatures directly from the pixel buffer before making any CGImage.
         var hashVal: UInt64 = 0
         var grid: LumaGridSignature?
-        let frontContext = Self.frontContextKey()
         if dedupEnabled {
             hashVal = hasher.hash64(pixelBuffer: pixelBuffer)
             grid = LumaGridSignature(pixelBuffer: pixelBuffer)
@@ -197,6 +223,9 @@ final class FrameOutput: NSObject, SCStreamOutput {
         // Retain the pixel buffer to safely use it across queues.
         let retainedPixelBuffer = Unmanaged.passRetained(pixelBuffer)
         handedOff = true
+        let differsFromFront = resolvedApp.bundleId != frontInfo.bundleId || resolvedApp.name != frontInfo.name
+        let frontAppBundleId: String? = differsFromFront ? (frontInfo.bundleId ?? (frontInfo.name == nil ? "" : nil)) : nil
+        let frontAppName: String? = differsFromFront ? frontInfo.name : nil
         let gate = evaluationGate
         workQueue.async { [weak self] in
             defer { gate.signal() }
@@ -208,10 +237,8 @@ final class FrameOutput: NSObject, SCStreamOutput {
             let pb = retainedPixelBuffer.takeUnretainedValue()
             do {
                 let tsMs = Int64(Date().timeIntervalSince1970 * 1000)
-                // App metadata from tracker (no main-thread hop)
-                let info = AppActivityTracker.shared.current()
-                let bid = info.bundleId
-                let name = info.name
+                let bid = resolvedApp.bundleId
+                let name = resolvedApp.name
 
                 let outcome = try self.persist(
                     pixelBuffer: pb,
@@ -224,7 +251,9 @@ final class FrameOutput: NSObject, SCStreamOutput {
                     hash64: hashVal,
                     grid: grid,
                     appBundleId: bid,
-                    appName: name
+                    appName: name,
+                    frontAppBundleId: frontAppBundleId,
+                    frontAppName: frontAppName
                 )
 
                 switch outcome {
@@ -256,7 +285,10 @@ final class FrameOutput: NSObject, SCStreamOutput {
                         ),
                         appBundleId: bid,
                         appName: name,
-                        thumbPath: thumbPath
+                        thumbPath: thumbPath,
+                        displayKey: self.displayInfo?.key,
+                        frontAppBundleId: frontAppBundleId,
+                        frontAppName: frontAppName
                     )
 
                     if fmt == .hevc {
@@ -304,6 +336,17 @@ final class FrameOutput: NSObject, SCStreamOutput {
         }
         guard let lastHash else { return false }
         return ImageHasher.hamming(lastHash, hash) <= (contextChanged ? 0 : sensitivity)
+    }
+
+    static func displayContextKey(resolved: DisplayAppResolver.ResolvedDisplayApp,
+                                  frontmostPID: pid_t,
+                                  titleProvider: (pid_t) -> String? = FrontWindowTitleReader.title(forProcess:)) -> String {
+        let bundleId = resolved.bundleId ?? ""
+        if resolved.isFrontmost {
+            let title = titleProvider(frontmostPID) ?? ""
+            return bundleId + "\u{1F}" + title
+        }
+        return bundleId + "\u{1F}#\(resolved.windowID)"
     }
 
     static func frontContextKey() -> String {

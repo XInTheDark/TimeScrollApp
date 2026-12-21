@@ -9,16 +9,44 @@ final class TimelineModel: ObservableObject {
     @Published var selectedAppBundleIds: Set<String> = []
     @Published var selectedCaptureKinds: Set<CaptureKind> = []
     @Published var selectedAudioSourceKinds: Set<AudioSourceKind> = []
+    @Published var selectedDisplayKeys: Set<String> = []
     @Published var startMs: Int64? = nil
     @Published var endMs: Int64? = nil
 
     // Data
     @Published private(set) var metas: [SnapshotMeta] = [] { // DESC by time
-        didSet { dataRevision &+= 1 }
+        didSet {
+            dataRevision &+= 1
+            rebuildDisplayIndex()
+        }
     }
     private(set) var dataRevision: UInt64 = 0
+    @Published private(set) var knownDisplays: [DisplayInfo] = [] {
+        didSet { rebuildDisplayIndex() }
+    }
+    private(set) var topologyIntervals: [DisplayTopologyInterval] = []
+    private(set) var carryInFramesByDisplayKey: [String: SnapshotMeta] = [:]
+    private(set) var displayIndex: DisplayTimelineIndex = .empty
+    @Published var isAllDisplaysMode: Bool = false
+    @Published private(set) var focusedDisplayKey: String? = nil
+    private var cachedActiveFramesKey: (revision: UInt64, selectedIndex: Int)?
+    private var cachedActiveFrames: [ResolvedDisplayFrame] = []
+
     @Published private(set) var segments: [TimelineSegment] = [] // chronological
-    @Published var selectedIndex: Int = -1
+    @Published private(set) var displayLanes: [TimelineDisplayLane] = []
+    private(set) var segmentsRevision: UInt64 = 0
+    @Published var selectedIndex: Int = -1 {
+        didSet {
+            if selectedIndex != oldValue,
+               metas.indices.contains(selectedIndex),
+               metas[selectedIndex].captureKind == .screen,
+               let key = metas[selectedIndex].displayKey {
+                if focusedDisplayKey == nil {
+                    focusedDisplayKey = key
+                }
+            }
+        }
+    }
     @Published var jumpToEndToken: Int = 0
 
     // Zoom + UI state
@@ -27,8 +55,6 @@ final class TimelineModel: ObservableObject {
     @AppStorage("ui.overlay.offsetX") var overlayOffsetX: Double = 0
     @AppStorage("ui.overlay.offsetY") var overlayOffsetY: Double = 220
 
-    // Hover state (for preview)
-    @Published var hoverTimeMs: Int64? = nil
     @Published var playbackTimeMs: Int64? = nil
     @Published var isLoading: Bool = false
 
@@ -52,6 +78,134 @@ final class TimelineModel: ObservableObject {
     var maxTimeMs: Int64 { metas.first?.startedAtMs ?? 0 }
     var selected: SnapshotMeta? { metas.indices.contains(selectedIndex) ? metas[selectedIndex] : nil }
 
+    var displayViewMode: DisplayViewMode {
+        if isAllDisplaysMode { return .all }
+        if let key = focusedDisplayKey ?? selected?.displayKey {
+            return .single(key)
+        }
+        return .single("")
+    }
+
+    var activeDisplayFrames: [ResolvedDisplayFrame] {
+        guard let selected, selected.captureKind == .screen else { return [] }
+        let cacheKey = (revision: dataRevision, selectedIndex: selectedIndex)
+        if let cached = cachedActiveFramesKey, cached == cacheKey {
+            return cachedActiveFrames
+        }
+        let frames = displayIndex.activeFrames(at: selected.startedAtMs,
+                                               selectedIndex: selectedIndex,
+                                               metas: metas)
+        cachedActiveFramesKey = cacheKey
+        cachedActiveFrames = frames
+        return frames
+    }
+
+    /// True too when the next older frame is not loaded yet: with one of several displays shown,
+    /// its older frames can lie beyond the loaded rows while other displays' rows still follow.
+    var canStepOlder: Bool {
+        displayIndex.stepIndex(from: selectedIndex, older: true, mode: displayViewMode, metas: metas) != nil
+            || (hasMoreOlder && metas.indices.contains(selectedIndex))
+    }
+
+    var canStepNewer: Bool {
+        displayIndex.stepIndex(from: selectedIndex, older: false, mode: displayViewMode, metas: metas) != nil
+    }
+
+    func displayLabel(for key: String?) -> String? {
+        displayIndex.displayLabel(for: key)
+    }
+
+    func selectDisplay(_ key: String) {
+        let wasAll = isAllDisplaysMode
+        let previousFocus = focusedDisplayKey
+        isAllDisplaysMode = false
+        focusedDisplayKey = key
+        if let currentTime = selected?.startedAtMs {
+            if let idx = displayIndex.indexForDisplay(key, at: currentTime, metas: metas) {
+                selectedIndex = idx
+            } else if let carryIn = displayIndex.carryInFrame(for: key, at: currentTime) {
+                openSnapshot(id: carryIn.id, anchorStartedAtMs: carryIn.startedAtMs)
+                return
+            }
+        }
+        if wasAll || previousFocus != key {
+            refreshSegments()
+        }
+    }
+
+    func selectDisplay(shortcutNumber: Int) {
+        guard let frame = activeDisplayFrames.first(where: { $0.shortcutNumber == shortcutNumber }) else { return }
+        selectDisplay(frame.display.key)
+    }
+
+    func setAllDisplaysMode(_ enabled: Bool) {
+        guard isAllDisplaysMode != enabled else { return }
+        isAllDisplaysMode = enabled
+        refreshSegments()
+    }
+
+    func toggleAllDisplaysMode() {
+        setAllDisplaysMode(!isAllDisplaysMode)
+    }
+
+    private func rebuildDisplayIndex() {
+        displayIndex = DisplayTimelineIndex(metas: metas,
+                                            knownDisplays: knownDisplays,
+                                            topologyIntervals: topologyIntervals,
+                                            carryInFramesByDisplayKey: carryInFramesByDisplayKey)
+        cachedActiveFramesKey = nil
+        cachedActiveFrames = []
+    }
+
+    nonisolated private static func fetchDisplayContext(
+        for sortedDesc: [SnapshotMeta],
+        displays: [DisplayInfo],
+        query: TimelineQuery
+    ) -> (topologies: [DisplayTopologyInterval], carryIns: [String: SnapshotMeta]) {
+        guard let oldestMs = sortedDesc.last?.startedAtMs,
+              let newestMs = sortedDesc.first?.startedAtMs else {
+            return ([], [:])
+        }
+        let jitter = DisplayTimelineIndex.startupJitterMs
+        let topologies = (try? DB.shared.displayTopologyIntervals(fromMs: oldestMs - jitter,
+                                                                  toMs: newestMs + jitter)) ?? []
+        let allowsScreen = query.captureKinds == nil || query.captureKinds?.contains(.screen) == true
+        guard query.text.isEmpty, allowsScreen else {
+            return (topologies, [:])
+        }
+
+        let topologyAtOldest = topologies.last(where: { $0.contains(oldestMs, toleranceMs: 0) })
+            ?? topologies.last(where: { $0.contains(oldestMs, toleranceMs: jitter) })
+        let filterKeys = query.displayKeys.map(Set.init)
+        var candidateKeys: Set<String>
+        if let topologyAtOldest {
+            candidateKeys = topologyAtOldest.displayKeys
+        } else {
+            candidateKeys = Set(displays.map(\.key))
+        }
+        if let filterKeys {
+            candidateKeys = candidateKeys.intersection(filterKeys)
+        }
+        guard candidateKeys.count > 1 else {
+            return (topologies, [:])
+        }
+
+        var floors: [String: Int64] = [:]
+        for key in candidateKeys {
+            let baseFloor: Int64
+            if let topologyAtOldest, topologyAtOldest.displayKeys.contains(key) {
+                baseFloor = topologyAtOldest.startedAtMs - jitter
+            } else {
+                baseFloor = oldestMs - DisplayTimelineIndex.captureBreakMs
+            }
+            floors[key] = max(query.startMs ?? 0, baseFloor)
+        }
+        let carryIns = (try? DB.shared.carryInScreenMetas(beforeMs: oldestMs,
+                                                          floorByDisplayKey: floors,
+                                                          appBundleIds: query.appBundleIds)) ?? [:]
+        return (topologies, carryIns)
+    }
+
     init() {
         overlayOffsetX = 0
         overlayOffsetY = 220
@@ -69,13 +223,18 @@ final class TimelineModel: ObservableObject {
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self, limit, q] in
             let list = q.fetch(limit: limit, offset: 0, endMs: q.endMs)
+            let displays = (try? DB.shared.allDisplays()) ?? []
             let sorted = list.sorted { $0.startedAtMs > $1.startedAtMs }
+            let displayContext = Self.fetchDisplayContext(for: sorted, displays: displays, query: q)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 guard token == self.requestToken else { return }
                 self.activeQuery = q
                 self.isAnchoredWindow = false
                 self.hasMoreOlder = q.supportsPaging && list.count >= limit
+                self.topologyIntervals = displayContext.topologies
+                self.carryInFramesByDisplayKey = displayContext.carryIns
+                self.knownDisplays = displays
                 self.metas = sorted
                 if self.followLatest {
                     self.selectedIndex = self.metas.isEmpty ? -1 : 0
@@ -84,6 +243,12 @@ final class TimelineModel: ObservableObject {
                     self.selectedIndex = idx
                 } else {
                     self.selectedIndex = self.metas.isEmpty ? -1 : 0
+                }
+                if self.focusedDisplayKey == nil {
+                    self.focusedDisplayKey = self.selected?.displayKey
+                } else if let focused = self.focusedDisplayKey,
+                          self.displayIndex.indicesByDisplayKey[focused] == nil {
+                    self.focusedDisplayKey = self.selected?.displayKey
                 }
                 self.refreshSegments()
                 if !self.msPerPoint.isFinite || self.msPerPoint <= 0 {
@@ -102,10 +267,16 @@ final class TimelineModel: ObservableObject {
         activeQuery = nil
         isAnchoredWindow = false
         hasMoreOlder = false
+        knownDisplays = []
+        topologyIntervals = []
+        carryInFramesByDisplayKey = [:]
         metas = []
         segments = []
+        displayLanes = []
+        segmentsRevision &+= 1
         selectedIndex = -1
-        hoverTimeMs = nil
+        focusedDisplayKey = nil
+        isAllDisplaysMode = false
         playbackTimeMs = nil
         isLoading = false
     }
@@ -114,76 +285,35 @@ final class TimelineModel: ObservableObject {
         // Build locally and publish once; appending to the @Published array would notify
         // observers for every segment.
         var segments: [TimelineSegment] = []
-        defer { self.segments = segments }
+        var lanes: [TimelineDisplayLane] = []
+        defer {
+            self.segments = segments
+            self.displayLanes = lanes
+            self.segmentsRevision &+= 1
+        }
         guard !metas.isEmpty else { return }
 
-        let asc = metas.sorted { $0.startedAtMs < $1.startedAtMs }
-        let inactivityBreakMs: Int64 = 60_000
-
-        var current = asc[0]
-        var segmentKey = TimelineSegmentKey(meta: current)
-        var segStart = current.startedAtMs
-        var lastEnd = resolvedEndMs(for: current)
-        var nonAppAccum: Int64 = 0
-
-        func appendCurrentSegment() {
-            segments.append(
-                TimelineSegment(
-                    appBundleId: current.appBundleId,
-                    appName: current.appName,
-                    captureKind: current.captureKind,
-                    audioSourceKind: current.audioSourceKind,
-                    startMs: segStart,
-                    endMs: max(lastEnd, segStart),
-                    toleratedNonAppMs: Int64((0.10 * Double(max(0, lastEnd - segStart))).rounded(.up)),
-                    actualNonAppMs: nonAppAccum
-                )
-            )
+        if isAllDisplaysMode && displayIndex.hasMultipleDisplays {
+            lanes = TimelineDisplayLanePlanner.buildLanes(metas: metas,
+                                                          displayIndex: displayIndex,
+                                                          resolvedEndMs: resolvedEndMs(for:))
         }
 
-        guard asc.count > 1 else {
-            appendCurrentSegment()
-            return
+        let filterDisplayKey: String? = (!isAllDisplaysMode && displayIndex.hasMultipleDisplays)
+            ? (focusedDisplayKey ?? selected?.displayKey)
+            : nil
+        let sourceMetas: [SnapshotMeta]
+        if let filterDisplayKey {
+            sourceMetas = metas.filter { meta in
+                meta.captureKind != .screen || meta.displayKey == nil || meta.displayKey == filterDisplayKey
+            }
+        } else {
+            sourceMetas = metas
         }
+        guard !sourceMetas.isEmpty else { return }
 
-        for index in 1..<asc.count {
-            let item = asc[index]
-            let itemKey = TimelineSegmentKey(meta: item)
-            let previous = asc[index - 1]
-            let dt = max(0, item.startedAtMs - previous.startedAtMs)
-
-            if dt > inactivityBreakMs {
-                appendCurrentSegment()
-                current = item
-                segmentKey = itemKey
-                segStart = item.startedAtMs
-                lastEnd = resolvedEndMs(for: item)
-                nonAppAccum = 0
-                continue
-            }
-
-            if itemKey == segmentKey {
-                current = item
-                lastEnd = max(lastEnd, resolvedEndMs(for: item))
-                continue
-            }
-
-            let provisional = max(1, item.startedAtMs - segStart)
-            let allowed = Int64((0.10 * Double(provisional)).rounded(.up))
-            if nonAppAccum + dt <= allowed {
-                nonAppAccum += dt
-                lastEnd = max(lastEnd, resolvedEndMs(for: item))
-            } else {
-                appendCurrentSegment()
-                current = item
-                segmentKey = itemKey
-                segStart = item.startedAtMs
-                lastEnd = resolvedEndMs(for: item)
-                nonAppAccum = 0
-            }
-        }
-
-        appendCurrentSegment()
+        let asc = sourceMetas.sorted { $0.startedAtMs < $1.startedAtMs }
+        segments = TimelineDisplayLanePlanner.buildSegments(from: asc, resolvedEndMs: resolvedEndMs(for:))
     }
 
     private func defaultMsPerPoint() -> Double {
@@ -223,6 +353,18 @@ final class TimelineModel: ObservableObject {
         }
         // With nothing in scope, fall back to every row.
         let scope: (SnapshotMeta) -> Bool = metas.contains(where: inScope) ? inScope : { _ in true }
+
+        if preferredCaptureKind == .screen || (preferredCaptureKind == nil && allowedKinds.contains(.screen)),
+           !isAllDisplaysMode,
+           displayIndex.hasMultipleDisplays,
+           let focusKey = focusedDisplayKey ?? selected?.displayKey,
+           let idx = displayIndex.nearestIndexForDisplay(focusKey,
+                                                         to: timeMs,
+                                                         startedAtRange: startedAtRange,
+                                                         metas: metas),
+           scope(metas[idx]) {
+            return idx
+        }
 
         if let preferredCaptureKind,
            let index = nearestIndex(to: timeMs, where: { scope($0) && $0.captureKind == preferredCaptureKind }) {
@@ -266,15 +408,37 @@ final class TimelineModel: ObservableObject {
 
     func jump(to timeMs: Int64,
               preferredCaptureKind: CaptureKind? = nil,
+              preferredDisplayKey: String? = nil,
               visibleCaptureKinds: Set<CaptureKind>? = nil) {
+        if let preferredDisplayKey,
+           preferredCaptureKind == .screen || preferredCaptureKind == nil {
+            if let idx = displayIndex.nearestIndexForDisplay(preferredDisplayKey, to: timeMs, metas: metas) {
+                selectedIndex = idx
+                if focusedDisplayKey != preferredDisplayKey {
+                    focusedDisplayKey = preferredDisplayKey
+                    if !isAllDisplaysMode { refreshSegments() }
+                }
+                return
+            }
+        }
         if let idx = indexNearest(to: timeMs,
                                   preferredCaptureKind: preferredCaptureKind,
                                   visibleCaptureKinds: visibleCaptureKinds) {
             selectedIndex = idx
+            if !isAllDisplaysMode,
+               metas[idx].captureKind == .screen,
+               let key = metas[idx].displayKey,
+               focusedDisplayKey != key {
+                focusedDisplayKey = key
+                refreshSegments()
+            }
         }
     }
 
-    func openSnapshot(id: Int64, anchorStartedAtMs: Int64? = nil, spanMs: Int64 = 6 * 60 * 60 * 1000) {
+    /// `keepsDisplayMode` is for reading the same window again: the display or All mode the user
+    /// is in stays, where opening a snapshot focuses the display it was captured on.
+    func openSnapshot(id: Int64, anchorStartedAtMs: Int64? = nil, spanMs: Int64 = 6 * 60 * 60 * 1000,
+                      keepsDisplayMode: Bool = false) {
         followLatest = false
         requestToken &+= 1
         let token = requestToken
@@ -288,8 +452,9 @@ final class TimelineModel: ObservableObject {
         let appIds = selectedAppBundleIds.isEmpty ? nil : Array(selectedAppBundleIds)
         let captureKinds = selectedCaptureKinds.isEmpty ? nil : Array(selectedCaptureKinds)
         let audioSourceKinds = selectedAudioSourceKinds.isEmpty ? nil : Array(selectedAudioSourceKinds)
+        let displayKeys = selectedDisplayKeys.isEmpty ? nil : Array(selectedDisplayKeys)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self, spanMs, appIds, captureKinds, audioSourceKinds, wasAnchored] in
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, spanMs, appIds, captureKinds, audioSourceKinds, displayKeys, wasAnchored] in
             let anchorTime: Int64?
             if let anchorStartedAtMs {
                 anchorTime = anchorStartedAtMs
@@ -314,9 +479,12 @@ final class TimelineModel: ObservableObject {
                 startMs: start,
                 endMs: end,
                 captureKinds: captureKinds,
-                audioSourceKinds: audioSourceKinds
+                audioSourceKinds: audioSourceKinds,
+                displayKeys: displayKeys
             )) ?? []
+            let displays = (try? DB.shared.allDisplays()) ?? []
             let sorted = list.sorted { $0.startedAtMs > $1.startedAtMs }
+            let displayContext = Self.fetchDisplayContext(for: sorted, displays: displays, query: browseQuery)
 
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -325,8 +493,19 @@ final class TimelineModel: ObservableObject {
                 self.isAnchoredWindow = true
                 self.anchoredWindowEndMs = end
                 self.hasMoreOlder = true
+                self.topologyIntervals = displayContext.topologies
+                self.carryInFramesByDisplayKey = displayContext.carryIns
+                self.knownDisplays = displays
                 self.metas = sorted
                 self.selectedIndex = self.metas.firstIndex(where: { $0.id == id }) ?? (self.metas.isEmpty ? -1 : 0)
+                if !keepsDisplayMode, let openedDisplay = self.selected?.displayKey {
+                    self.isAllDisplaysMode = false
+                    self.focusedDisplayKey = openedDisplay
+                } else if let focused = self.focusedDisplayKey,
+                          self.displayIndex.indicesByDisplayKey[focused] == nil {
+                    // The focused display has nothing in this window any more.
+                    self.focusedDisplayKey = self.selected?.displayKey
+                }
                 self.refreshSegments()
                 self.isLoading = false
             }
@@ -334,8 +513,23 @@ final class TimelineModel: ObservableObject {
     }
 
     func prev() {
-        if selectedIndex + 1 < metas.count { selectedIndex += 1 }
-        if selectedIndex >= metas.count - 2 { loadOlderIfNeeded() }
+        if let nextIndex = displayIndex.stepIndex(from: selectedIndex,
+                                                  older: true,
+                                                  mode: displayViewMode,
+                                                  metas: metas) {
+            selectedIndex = nextIndex
+            if !isAllDisplaysMode,
+               metas[nextIndex].captureKind == .screen,
+               let key = metas[nextIndex].displayKey,
+               focusedDisplayKey != key {
+                focusedDisplayKey = key
+                refreshSegments()
+            }
+        } else {
+            // Nothing older is loaded for what is being shown; it may be further back.
+            loadOlderIfNeeded()
+        }
+        if selectedIndex >= metas.count - 4 { loadOlderIfNeeded() }
     }
 
     /// Fetches the next page of older rows for the active query and merges it in.
@@ -344,16 +538,27 @@ final class TimelineModel: ObservableObject {
         isLoadingOlder = true
         let token = requestToken
         let oldestMs = minTimeMs
+        let newestMs = maxTimeMs
         let offset = metas.count
+        let displaysSnapshot = knownDisplays
         DispatchQueue.global(qos: .userInitiated).async { [weak self, q] in
             // Browsing pages by time (stable under live inserts); text search pages by offset.
             let page = q.text.isEmpty
                 ? q.fetch(limit: Self.pageSize, offset: 0, endMs: min(q.endMs ?? Int64.max, oldestMs))
                 : q.fetch(limit: Self.pageSize, offset: offset, endMs: q.endMs)
+            let newOldestMs = page.map(\.startedAtMs).min() ?? oldestMs
+            let boundaryStubs = [
+                SnapshotMeta(id: -1, startedAtMs: newestMs, endedAtMs: nil, path: "", appBundleId: nil, appName: nil, thumbPath: nil, captureKind: .screen, audioSourceKind: nil, audioAssetId: nil, audioDurationMs: nil),
+                SnapshotMeta(id: -2, startedAtMs: newOldestMs, endedAtMs: nil, path: "", appBundleId: nil, appName: nil, thumbPath: nil, captureKind: .screen, audioSourceKind: nil, audioAssetId: nil, audioDurationMs: nil)
+            ]
+            let displayContext = Self.fetchDisplayContext(for: boundaryStubs, displays: displaysSnapshot, query: q)
             DispatchQueue.main.async { [weak self] in
                 guard let self, token == self.requestToken else { return }
                 self.isLoadingOlder = false
+                self.topologyIntervals = displayContext.topologies
+                self.carryInFramesByDisplayKey = displayContext.carryIns
                 let added = self.merge(page)
+                if added == 0 { self.rebuildDisplayIndex() }
                 self.hasMoreOlder = page.count >= Self.pageSize && added > 0
             }
         }
@@ -366,7 +571,26 @@ final class TimelineModel: ObservableObject {
     func refreshAnchoredWindow() {
         guard isAnchoredWindow, !isLoading, let selected,
               Int64(Date().timeIntervalSince1970 * 1000) <= anchoredWindowEndMs else { return }
-        openSnapshot(id: selected.id, anchorStartedAtMs: selected.startedAtMs)
+        openSnapshot(id: selected.id, anchorStartedAtMs: selected.startedAtMs, keepsDisplayMode: true)
+    }
+
+    /// History was filed under another display key (see `DB.adoptLegacyDisplayKeys`). The filter
+    /// and focus follow their display to its new key, and the loaded window is read again where
+    /// it is, since its rows still carry the old one.
+    func reloadForChangedDisplayKeys(_ newKeyByOldKey: [String: String]) {
+        if !selectedDisplayKeys.isDisjoint(with: newKeyByOldKey.keys) {
+            selectedDisplayKeys = Set(selectedDisplayKeys.map { newKeyByOldKey[$0] ?? $0 })
+        }
+        if let focused = focusedDisplayKey, let key = newKeyByOldKey[focused] {
+            focusedDisplayKey = key
+        }
+        // Nothing loaded and nothing loading: the first load reads the new keys anyway.
+        guard activeQuery != nil || isLoading else { return }
+        if isAnchoredWindow, let selected {
+            openSnapshot(id: selected.id, anchorStartedAtMs: selected.startedAtMs, keepsDisplayMode: true)
+        } else {
+            load()
+        }
     }
 
     func refreshNewest() -> Bool {
@@ -375,8 +599,14 @@ final class TimelineModel: ObservableObject {
         }
         let token = requestToken
         let newestMs = maxTimeMs
+        let oldestMs = minTimeMs
         DispatchQueue.global(qos: .userInitiated).async { [weak self, q] in
             let page = q.fetch(limit: Self.pageSize, offset: 0, endMs: q.endMs, startMs: max(q.startMs ?? 0, newestMs))
+            let displays = (try? DB.shared.allDisplays()) ?? []
+            let latestMs = max(newestMs, page.map(\.startedAtMs).max() ?? newestMs)
+            let jitter = DisplayTimelineIndex.startupJitterMs
+            let topologies = (try? DB.shared.displayTopologyIntervals(fromMs: oldestMs - jitter,
+                                                                      toMs: latestMs + jitter)) ?? []
             DispatchQueue.main.async { [weak self] in
                 guard let self, token == self.requestToken else { return }
                 if page.count >= Self.pageSize {
@@ -384,8 +614,28 @@ final class TimelineModel: ObservableObject {
                     self.load()
                     return
                 }
-                self.merge(page)
-                if self.followLatest, !self.metas.isEmpty { self.selectedIndex = 0 }
+                var indexNeedsRebuild = false
+                if topologies != self.topologyIntervals {
+                    self.topologyIntervals = topologies
+                    indexNeedsRebuild = true
+                }
+                if displays != self.knownDisplays {
+                    self.knownDisplays = displays
+                    indexNeedsRebuild = false // didSet rebuilt it
+                }
+                let added = self.merge(page)
+                if added == 0 && indexNeedsRebuild {
+                    self.rebuildDisplayIndex()
+                }
+                if self.followLatest, !self.metas.isEmpty {
+                    if !self.isAllDisplaysMode,
+                       let focusKey = self.focusedDisplayKey,
+                       let latestForFocus = self.displayIndex.indicesByDisplayKey[focusKey]?.first {
+                        self.selectedIndex = latestForFocus
+                    } else {
+                        self.selectedIndex = 0
+                    }
+                }
             }
         }
         return true
@@ -406,6 +656,13 @@ final class TimelineModel: ObservableObject {
         return fresh.count
     }
 
+    /// Whether the dates, apps, media or displays chosen now differ from the ones the loaded
+    /// window was read with. The search text is left out: it is applied by searching.
+    var hasUnappliedFilters: Bool {
+        guard let loaded = activeQuery else { return false }
+        return currentQuery(text: loaded.text) != loaded
+    }
+
     private func currentQuery(text: String? = nil) -> TimelineQuery {
         let settings = SettingsStore.shared
         let trimmed = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -418,16 +675,32 @@ final class TimelineModel: ObservableObject {
             captureKinds: selectedCaptureKinds.isEmpty ? nil : selectedCaptureKinds.sorted { $0.rawValue < $1.rawValue },
             audioSourceKinds: selectedAudioSourceKinds.isEmpty ? nil : selectedAudioSourceKinds.sorted { $0.rawValue < $1.rawValue },
             startMs: startMs,
-            endMs: endMs
+            endMs: endMs,
+            displayKeys: selectedDisplayKeys.isEmpty ? nil : selectedDisplayKeys.sorted()
         )
     }
 
     func next() {
-        if selectedIndex - 1 >= 0 { selectedIndex -= 1 }
+        if let nextIndex = displayIndex.stepIndex(from: selectedIndex,
+                                                  older: false,
+                                                  mode: displayViewMode,
+                                                  metas: metas) {
+            selectedIndex = nextIndex
+            if !isAllDisplaysMode,
+               metas[nextIndex].captureKind == .screen,
+               let key = metas[nextIndex].displayKey,
+               focusedDisplayKey != key {
+                focusedDisplayKey = key
+                refreshSegments()
+            }
+        }
     }
 
     func deleteSnapshot(id: Int64) {
-        guard metas.contains(where: { $0.id == id }) else { return }
+        // A display that hasn't changed since before the loaded window shows a frame that is not
+        // among the loaded rows; it is deleted like any other, and the window is read again.
+        guard metas.contains(where: { $0.id == id })
+                || carryInFramesByDisplayKey.values.contains(where: { $0.id == id }) else { return }
 
         requestToken &+= 1
         let token = requestToken
@@ -464,7 +737,7 @@ final class TimelineModel: ObservableObject {
     /// Whether apps or media narrow what the timeline shows.
     var hasShownFilters: Bool {
         guard let query = activeQuery else { return false }
-        return query.appBundleIds?.isEmpty == false || query.captureKinds?.isEmpty == false || query.audioSourceKinds?.isEmpty == false
+        return query.appBundleIds?.isEmpty == false || query.captureKinds?.isEmpty == false || query.audioSourceKinds?.isEmpty == false || query.displayKeys?.isEmpty == false
     }
 
     /// The rows of `range` that the timeline shows, given its filters; nil if that can't be known.
@@ -503,27 +776,13 @@ final class TimelineModel: ObservableObject {
             return
         }
 
+        let deleted = metas[idx]
+        let selectedId = selected?.id
+        let keepsToDisplay = !isAllDisplaysMode && displayIndex.hasMultipleDisplays
         metas.remove(at: idx)
-        if metas.isEmpty {
-            selectedIndex = -1
-        } else {
-            selectedIndex = min(idx, metas.count - 1)
-        }
+        selectedIndex = TimelineDeletionSelection.index(afterDeleting: deleted, at: idx, selectedId: selectedId,
+                                                        remaining: metas, keepsToDisplay: keepsToDisplay)
         refreshSegments()
-    }
-}
-
-private struct TimelineSegmentKey: Hashable {
-    let appBundleId: String?
-    let appName: String?
-    let captureKind: CaptureKind
-    let audioSourceKind: AudioSourceKind?
-
-    init(meta: SnapshotMeta) {
-        appBundleId = meta.appBundleId
-        appName = meta.appName
-        captureKind = meta.captureKind
-        audioSourceKind = meta.audioSourceKind
     }
 }
 

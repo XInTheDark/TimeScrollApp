@@ -19,7 +19,8 @@ struct SearchResultsHeader: View {
         }
       }
       .frame(minWidth: 96, alignment: .leading)
-      SearchFilterMenus(filters: $filters, appCounts: model.appCounts, showsMedia: showsMedia)
+      SearchFilterMenus(filters: $filters, appCounts: model.appCounts, showsMedia: showsMedia,
+                        displayLabels: model.displayLabelsByKey)
       Spacer(minLength: 8)
       if model.criteria?.trimmed.isEmpty == false { sortMenu }
       layoutButtons

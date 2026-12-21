@@ -36,7 +36,7 @@ struct SearchPane: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 280)
+                        .fixedSize()
                     }
 
                     Toggle("Show highlight boxes", isOn: $settings.showHighlights)
@@ -180,7 +180,7 @@ struct SearchPane: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
-                    .frame(width: 300)
+                    .frame(maxWidth: 300, alignment: .leading)
                 }
             }
 
@@ -229,7 +229,7 @@ struct SearchPane: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(width: 320)
+                .fixedSize()
             }
 
             mobileCLIPStatusView

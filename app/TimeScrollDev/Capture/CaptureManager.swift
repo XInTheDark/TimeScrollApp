@@ -8,9 +8,10 @@ final class CaptureManager: NSObject {
     private var configuredProbeIntervals: [Double] = []
     private var outputs: [FrameOutput] = []
     private var capturedDisplays: [SCDisplay] = []
-    /// Every display ScreenCaptureKit offered when capture started, whether or not it is captured.
-    /// Displays are enumerated only on start, so a monitor plugged in later is missed until a restart.
-    private var availableDisplayIDs: Set<CGDirectDisplayID> = []
+    /// Every display ScreenCaptureKit offered when capture started, with its bounds and resolution.
+    /// Compares ScreenCaptureKit with itself, so hot-plugs, resizes, and arrangement changes trigger a restart.
+    private var availableDisplaySignatures: Set<DisplayIdentity.Signature> = []
+    private var mainDisplayIDAtStart: CGDirectDisplayID = 0
     private let outputQueue = DispatchQueue(label: "TimeScroll.Capture.Output")
     private let streamDelegate = StreamDelegate()
     private var appSwitchObserver: AppSwitchObserver?
@@ -52,8 +53,25 @@ final class CaptureManager: NSObject {
         // "Main" is the display with the menu bar; SCShareableContent's order is arbitrary.
         let mainDisplay = content.displays.first { $0.displayID == CGMainDisplayID() } ?? content.displays.first
         let displays: [SCDisplay] = mode == .first ? (mainDisplay.map { [$0] } ?? []) : content.displays
-        let activeDisplay = mode == .active ? ActiveDisplayTracker(displayIDs: displays.map(\.displayID)) : nil
+        let displayTracker = displays.count > 1 ? ActiveDisplayTracker(displayIDs: displays.map(\.displayID)) : nil
+        let activeDisplay = mode == .active ? displayTracker : nil
         guard !displays.isEmpty else { throw NSError(domain: "TS", code: -2) }
+        let screenNames = await DisplayIdentity.currentScreenNames()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let displayInfos: [DisplayInfo] = displays.enumerated().map { index, display in
+            DisplayIdentity.displayInfo(for: display, screenNames: screenNames, fallbackIndex: index + 1, nowMs: nowMs)
+        }
+        let vaultOnAtStart = (d.object(forKey: "settings.vaultEnabled") != nil) ? d.bool(forKey: "settings.vaultEnabled") : false
+        if !vaultOnAtStart || VaultKeys.shared.isUnlocked {
+            DispatchQueue.global(qos: .utility).async {
+                for info in displayInfos {
+                    try? DB.shared.upsertDisplay(info)
+                }
+                // History from before displays had durable keys joins the display it came from.
+                DB.shared.adoptLegacyDisplayKeys(for: displayInfos)
+            }
+        }
+        let displayAppResolver: DisplayAppResolver? = (mode == .all && displays.count > 1) ? DisplayAppResolver() : nil
         let baseCaptureInterval = {
             let value = d.double(forKey: "settings.captureMinInterval")
             return value > 0 ? value : SettingsStore.defaultCaptureMinInterval
@@ -94,8 +112,9 @@ final class CaptureManager: NSObject {
                 PrivateBrowserObserver.runningBrowsers(excluding: ExcludedAppObserver.storedBundleIds()))
         }
 
-        for display in displays {
+        for (displayIndex, display) in displays.enumerated() {
             let streamIndex = newStreams.count
+            let displayInfo = displayInfos[displayIndex]
             let cfg = SCStreamConfiguration()
             cfg.queueDepth = 8
             // NV12 saves bandwidth; if you see issues in your stack, switch back to BGRA.
@@ -118,6 +137,8 @@ final class CaptureManager: NSObject {
                 onSnapshot: onSnapshot,
                 hevcStore: HEVCVideoStore(namespace: String(display.displayID)),
                 displayBounds: CGDisplayBounds(display.displayID),
+                displayInfo: displayInfo,
+                displayAppResolver: displayAppResolver,
                 isActiveDisplay: activeDisplay.map { tracker in { tracker.isActive(display.displayID) } },
                 excludedAppGate: excludedAppGate,
                 onProbeIntervalChanged: { [weak self] probeInterval in
@@ -137,21 +158,35 @@ final class CaptureManager: NSObject {
         configuredProbeIntervals = newProbeIntervals
         outputs = newOutputs
         capturedDisplays = displays
-        availableDisplayIDs = Set(content.displays.map(\.displayID))
+        availableDisplaySignatures = Set(content.displays.map(DisplayIdentity.Signature.init(display:)))
+        mainDisplayIDAtStart = CGMainDisplayID()
         appSwitchObserver?.invalidate()
-        // Outputs are only touched on outputQueue, where their sample handlers also run.
-        nonisolated(unsafe) let switchOutputs = newOutputs
-        appSwitchObserver = AppSwitchObserver { [outputQueue] in
+        // Outputs and displayTracker are only touched on outputQueue, where their sample handlers also run.
+        nonisolated(unsafe) let switchTargets: [(displayID: CGDirectDisplayID, output: FrameOutput)] = zip(displays, newOutputs).map {
+            ($0.displayID, $1)
+        }
+        nonisolated(unsafe) let switchDisplayTracker = displayTracker
+        let scopeSwitchToActiveDisplay = (mode == .all && switchTargets.count > 1)
+        appSwitchObserver = AppSwitchObserver { [outputQueue] activatedPID in
             outputQueue.async {
-                for output in switchOutputs { output.noteAppSwitch() }
+                if scopeSwitchToActiveDisplay,
+                   let tracker = switchDisplayTracker,
+                   let activeID = tracker.activeDisplayID(forPID: activatedPID, forceRefresh: true),
+                   let match = switchTargets.first(where: { $0.displayID == activeID }) {
+                    match.output.noteAppSwitch()
+                    return
+                }
+                for target in switchTargets { target.output.noteAppSwitch() }
             }
         }
         for stream in streams {
             try await stream.startCapture()
         }
+        DisplayTopologyTracker.shared.captureStarted(displayKeys: displayInfos.map(\.key), atMs: nowMs)
     }
 
     func stop() async {
+        DisplayTopologyTracker.shared.captureStopped()
         appSwitchObserver?.invalidate()
         appSwitchObserver = nil
         excludedAppObserver?.invalidate()
@@ -171,15 +206,17 @@ final class CaptureManager: NSObject {
         configuredProbeIntervals.removeAll()
         outputs.removeAll()
         capturedDisplays.removeAll()
-        availableDisplayIDs.removeAll()
+        availableDisplaySignatures.removeAll()
+        mainDisplayIDAtStart = 0
     }
 
-    /// Whether ScreenCaptureKit now offers a different set of displays than when capture started.
-    /// Compares ScreenCaptureKit with itself, so mirrored or sleeping displays cannot cause false positives.
+    /// Whether ScreenCaptureKit now offers a different set, arrangement, or resolution of displays,
+    /// or the menu-bar display moved, compared to when capture started.
     func displaysChangedSinceStart() async -> Bool {
-        guard !availableDisplayIDs.isEmpty,
+        guard !availableDisplaySignatures.isEmpty,
               let content = try? await shareableContent() else { return false }
-        return Set(content.displays.map(\.displayID)) != availableDisplayIDs
+        let current = Set(content.displays.map(DisplayIdentity.Signature.init(display:)))
+        return current != availableDisplaySignatures || CGMainDisplayID() != mainDisplayIDAtStart
     }
 
     /// Best-effort fallback for process termination after normal shutdown was skipped.

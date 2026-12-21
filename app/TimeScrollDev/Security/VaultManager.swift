@@ -116,6 +116,9 @@ final class VaultManager: ObservableObject {
         let resumeCapture = AppState.shared.isCapturing
         if resumeCapture { await AppState.shared.stopCaptureIfNeeded() }
         defer { if resumeCapture { Task { await AppState.shared.startCaptureIfNeeded() } } }
+        // Captures queued while locked are read with the key, and nothing ingests them once the
+        // vault is off: bring them all in first.
+        await Task.detached(priority: .userInitiated) { IngestQueue.shared.drainAll() }.value
         // The vault still reads as unlocked during the conversion; an ingest tick then would
         // find the database closed and move valid queued captures to failed/.
         await IngestQueue.shared.stopAsync()
@@ -210,8 +213,9 @@ final class VaultManager: ObservableObject {
         StorageRootRewrite.applyPending()
         VaultFileMigration.schedule()
 
-        // Notify usage tracker so it can retroactively create a pending session
+        // Notify usage and display topology trackers so they can retroactively persist pending intervals
         UsageTracker.shared.onVaultUnlocked()
+        DisplayTopologyTracker.shared.onVaultUnlocked()
         IngestQueue.shared.startIngestIfNeeded()
         TimeWarpRecorder.shared.databaseBecameAvailable()
         scheduleInactivityTimer()

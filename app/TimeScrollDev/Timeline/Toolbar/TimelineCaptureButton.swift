@@ -74,6 +74,10 @@ struct TimelineCaptureButton: View {
                 await appState.stopCaptureIfNeeded()
             } else {
                 await appState.startCaptureIfNeeded()
+                // The button going back to "Start Capture" doesn't say what went wrong.
+                if !appState.isCapturing, !appState.isCaptureStarting, let reason = appState.captureFailureMessage {
+                    ActionFailureAlert.show("Capture couldn’t start", detail: reason)
+                }
             }
         }
     }

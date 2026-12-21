@@ -28,6 +28,10 @@ final class TimelapseRenderer {
     let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
     context.interpolationQuality = .high
     context.draw(image, in: CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2, width: size.width, height: size.height))
+    drawTimestamp(timeMs: timeMs, timestamp: timestamp, in: context, bounds: bounds)
+  }
+
+  func drawTimestamp(timeMs: Int64, timestamp: TimelapseOptions.Timestamp, in context: CGContext, bounds: CGRect) {
     guard timestamp != .hidden else { return }
 
     let fontSize = max(8, min(bounds.width / 38, bounds.height / 24))

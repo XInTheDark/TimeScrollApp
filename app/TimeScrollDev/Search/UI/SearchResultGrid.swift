@@ -40,6 +40,9 @@ struct SearchResultGrid: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .lineLimit(1)
+          if let displayLabel = model.displayLabel(for: row.screens.first) {
+            SearchDisplayBadge(label: displayLabel)
+          }
         }
       }
       .padding(6)

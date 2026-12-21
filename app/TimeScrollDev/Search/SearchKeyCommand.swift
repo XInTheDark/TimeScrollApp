@@ -15,8 +15,11 @@ enum SearchKeyCommand: Equatable {
   }
 
   /// With the results showing. `isTyping` is true while a text field has the keyboard, which then
-  /// keeps everything but moving through the results and closing them.
-  static func inResults(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isTyping: Bool) -> SearchKeyCommand? {
+  /// keeps everything but moving through the results and closing them. Return there searches
+  /// again, unless these results already are for what is typed (`showsTypedSearch`): then it
+  /// opens the selected one, so Return twice goes from a query to its first result.
+  static func inResults(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, isTyping: Bool,
+                        showsTypedSearch: Bool = false) -> SearchKeyCommand? {
     let held = modifiers.intersection([.command, .option, .control, .shift])
     if held == .command, !isTyping {
       return keyCode == Key.o ? .openItem : keyCode == Key.c ? .copyText : nil
@@ -29,7 +32,7 @@ enum SearchKeyCommand: Equatable {
     case Key.left where !isTyping: return .newerScreen
     case Key.right where !isTyping: return .olderScreen
     case Key.space where !isTyping: return .zoom
-    case Key.returnKey where !isTyping, Key.enter where !isTyping: return .activate
+    case Key.returnKey where !isTyping || showsTypedSearch, Key.enter where !isTyping || showsTypedSearch: return .activate
     default: return nil
     }
   }

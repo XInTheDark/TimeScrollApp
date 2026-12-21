@@ -57,7 +57,8 @@ extension DB {
                                     audioSourceKind: result.audioSourceKind,
                                     audioAssetId: result.audioAssetId,
                                     audioDurationMs: result.audioDurationMs,
-                                    content: content)
+                                    content: content,
+                                    displayKey: result.displayKey)
             }
         }
     }

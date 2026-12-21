@@ -35,11 +35,16 @@ enum MCPSearchTool {
         "required": [String]()
     ]
 
-    static func request(from arguments: [String: Any]) -> MCPBridge.SearchRequest {
+    static func request(from arguments: [String: Any]) throws -> MCPBridge.SearchRequest {
         var startMs: Int64?, endMs: Int64?
         if let range = arguments["date_range"] as? [String: Any] {
-            startMs = (range["from"] as? String).flatMap { MCPDateParser.dateMs($0, endOfDay: false) }
-            endMs = (range["to"] as? String).flatMap { MCPDateParser.dateMs($0, endOfDay: true) }
+            // A bound that can't be read is an error: dropping it would search all of time and
+            // answer as if the range had been applied.
+            startMs = try bound(range["from"], named: "from", endOfDay: false)
+            endMs = try bound(range["to"], named: "to", endOfDay: true)
+            if let startMs, let endMs, endMs < startMs {
+                throw MCPToolError("`date_range.to` must not be earlier than `date_range.from`.")
+            }
         }
         return MCPBridge.SearchRequest(query: arguments["query"] as? String,
                                        maxResults: max(1, min(100, (arguments["max_results"] as? Int) ?? 20)),
@@ -50,13 +55,21 @@ enum MCPSearchTool {
                                        imageMaxPixel: arguments["image_max_pixel"] as? Int)
     }
 
+    private static func bound(_ value: Any?, named name: String, endOfDay: Bool) throws -> Int64? {
+        guard let value, !(value is NSNull) else { return nil }
+        guard let text = value as? String, let ms = MCPDateParser.dateMs(text, endOfDay: endOfDay) else {
+            throw MCPToolError("`date_range.\(name)` must be an ISO 8601 date-time or a yyyy-MM-dd date.")
+        }
+        return ms
+    }
+
     /// One text item per result, each followed by its image when it has one, then the pages and
     /// files that matched by name.
     static func content(for response: MCPBridge.SearchResponse, includeImages: Bool) -> [MCPContent] {
         var content: [MCPContent] = []
         for row in response.rows ?? [] {
             let image = includeImages ? row.imageJPEG : nil
-            var fields: [(String, MCPJSON?)] = [("time", .string(row.time)), ("link", .optional(row.link)), ("app", .string(row.app))]
+            var fields: [(String, MCPJSON?)] = [("time", .string(row.time)), ("link", .optional(row.link)), ("display", .optional(row.display)), ("app", .string(row.app))]
             fields += row.place?.fields ?? []
             fields += [("ocr_text", .string(row.ocrText)), ("has_image", .bool(image != nil))]
             content.append(.text(MCPJSON.record(fields).text))

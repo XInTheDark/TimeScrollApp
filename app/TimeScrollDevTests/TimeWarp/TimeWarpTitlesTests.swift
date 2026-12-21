@@ -68,7 +68,16 @@ struct TimeWarpTitlesTests {
     #expect(!TimeWarpWindowTitle.isRecorded(bundleId: "com.mitchellh.ghostty"))
     #expect(!TimeWarpWindowTitle.isRecorded(bundleId: "com.google.Chrome"))
     #expect(!TimeWarpWindowTitle.isRecorded(bundleId: "company.thebrowser.Browser"))
-    #expect(TimeWarpWindowTitle.isRecorded(bundleId: "com.apple.Notes"))
+    #expect(TimeWarpWindowTitle.isRecorded(bundleId: "com.apple.Notes", webBrowsers: []))
+  }
+
+  /// A browser no catalog knows still shows page titles, so it is left out like the known ones.
+  @Test func anAppThatOpensWebPagesRecordsNoWindowTitles() {
+    let browsers: Set<String> = ["com.kagi.kagimacOS", "com.duckduckgo.macos.browser"]
+    #expect(!TimeWarpWindowTitle.isRecorded(bundleId: "com.kagi.kagimacOS", webBrowsers: browsers))
+    #expect(!TimeWarpWindowTitle.isRecorded(bundleId: "com.duckduckgo.macos.browser", webBrowsers: browsers))
+    #expect(TimeWarpWindowTitle.isRecorded(bundleId: "com.apple.Notes", webBrowsers: browsers))
+    #expect(TimeWarpWindowTitle.isRecorded(bundleId: "com.kagi.kagimacOS", webBrowsers: []))
   }
 
   @Test func theBoundaryIsTheBurstsFirstChangeNotItsNoise() {

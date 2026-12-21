@@ -19,6 +19,9 @@ struct SearchPreviewInfo: View {
           SearchResultAppIcon(row: row, size: 14)
           Text("\(text.appName) · \(when)")
             .lineLimit(1)
+          if let displayLabel = model.displayLabel(for: model.selectedScreen ?? row.screens.first) {
+            SearchDisplayBadge(label: displayLabel)
+          }
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -51,19 +54,27 @@ struct SearchPreviewInfo: View {
       if let item = row.item {
         Button(SearchOpenAction.title(item, isOnlyAction: row.screens.isEmpty)) { SearchOpenAction.open(item) }
       }
-      Menu("Copy") {
-        if let screen = model.selectedScreen {
-          Button("Copy Text") { SnapshotActions.copyText(snapshotId: screen.id) }
-          if screen.captureKind == .screen {
-            Button("Copy Image") { SearchOpenAction.copyImage(screen) }
+      // A window never captured in front has no text, image or address to copy.
+      if model.selectedScreen != nil || copyableAddress != nil {
+        Menu("Copy") {
+          if let screen = model.selectedScreen {
+            Button("Copy Text") { SnapshotActions.copyText(snapshotId: screen.id) }
+            if screen.captureKind == .screen {
+              Button("Copy Image") { SearchOpenAction.copyImage(screen) }
+            }
+          }
+          if let address = copyableAddress {
+            Button("Copy Address") { SearchOpenAction.copy(address) }
           }
         }
-        if let item = row.item, item.kind != .window {
-          Button("Copy Address") { SearchOpenAction.copy(item.value) }
-        }
+        .menuStyle(.button)
+        .fixedSize()
       }
-      .menuStyle(.button)
-      .fixedSize()
     }
+  }
+
+  private var copyableAddress: String? {
+    guard let item = row.item, item.kind != .window else { return nil }
+    return item.value
   }
 }

@@ -107,6 +107,7 @@ final class SessionBenchmarks {
     db = handle
     exec("""
     CREATE TABLE ts_snapshot (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at_ms INTEGER NOT NULL, app_bundle_id TEXT, app_name TEXT,
+                              front_app_bundle_id TEXT, front_app_name TEXT,
                               text_ref_id INTEGER, text_store_id INTEGER, capture_kind TEXT NOT NULL DEFAULT 'screen');
     CREATE INDEX idx_ts_snapshot_started_at_ms ON ts_snapshot(started_at_ms DESC);
     CREATE TABLE ts_text_store (id INTEGER PRIMARY KEY AUTOINCREMENT, sha256 TEXT NOT NULL UNIQUE, codec TEXT NOT NULL,

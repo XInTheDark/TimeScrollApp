@@ -11,6 +11,7 @@ struct TimelineQuery: Equatable, Sendable {
     let audioSourceKinds: [AudioSourceKind]?
     let startMs: Int64?
     let endMs: Int64?
+    var displayKeys: [String]? = nil
 
     /// AI results are ranked by similarity, so time/offset paging does not apply.
     var supportsPaging: Bool { text.isEmpty || !useAI }
@@ -26,7 +27,8 @@ struct TimelineQuery: Equatable, Sendable {
                                        startMs: start,
                                        endMs: endMs,
                                        captureKinds: captureKinds,
-                                       audioSourceKinds: audioSourceKinds)
+                                       audioSourceKinds: audioSourceKinds,
+                                       displayKeys: displayKeys)
         }
         if useAI {
             return service.searchAIMetas(text,
@@ -35,6 +37,7 @@ struct TimelineQuery: Equatable, Sendable {
                                          endMs: endMs,
                                          captureKinds: captureKinds,
                                          audioSourceKinds: audioSourceKinds,
+                                         displayKeys: displayKeys,
                                          limit: limit,
                                          offset: offset)
         }
@@ -46,6 +49,7 @@ struct TimelineQuery: Equatable, Sendable {
                                    endMs: endMs,
                                    captureKinds: captureKinds,
                                    audioSourceKinds: audioSourceKinds,
+                                   displayKeys: displayKeys,
                                    limit: limit,
                                    offset: offset)
     }

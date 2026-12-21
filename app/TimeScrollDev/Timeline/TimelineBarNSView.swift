@@ -8,9 +8,8 @@ final class TimelineBarNSView: NSView {
     weak var model: TimelineModel?
     var isCompressed: Bool = true
     var visibleCaptureKinds: Set<CaptureKind> = Set(CaptureKind.allCases)
-    var onJump: ((Int64, CaptureKind?) -> Void)?
-    var onHover: ((Int64) -> Void)?
-    var onHoverExit: (() -> Void)?
+    var onJump: ((Int64, CaptureKind?, String?) -> Void)?
+    var onFocusDisplay: ((String) -> Void)?
 
     var tracking: NSTrackingArea?
     let hoverPreview = TimelineHoverPreviewController()
@@ -25,11 +24,18 @@ final class TimelineBarNSView: NSView {
     var tickCache: (key: TickCacheKey, ticks: [TimelineTick])?
     struct ScreenBlockCacheKey: Equatable {
         let revision: UInt64?
+        let segmentsRevision: UInt64
         let segmentCount: Int
         let msPerPoint: Double
         let isCompressed: Bool
     }
     var screenBlockCache: (key: ScreenBlockCacheKey, blocks: [TimelineScreenBlock])?
+    struct ScreenLaneBlocks {
+        let displayKey: String
+        let label: String
+        let blocks: [TimelineScreenBlock]
+    }
+    var screenLaneBlocksCache: (key: ScreenBlockCacheKey, lanes: [ScreenLaneBlocks])?
     var audioSpans: [TimelineAudioSpan] = []
     private(set) var showsSessions = false
     var sessions: [ActivitySession] = []
@@ -58,6 +64,7 @@ final class TimelineBarNSView: NSView {
     /// Set by pinch-zoom so the container keeps the time under the cursor in place.
     var zoomAnchor: (timeMs: Int64, viewportX: CGFloat)?
     var scrubCaptureKind: CaptureKind?
+    var scrubDisplayKey: String?
     var scrubTimeMs: Int64?
     /// Observed directly, so a drag redraws only this view.
     var rangeSelection: TimelineRangeSelection? {
@@ -110,8 +117,16 @@ final class TimelineBarNSView: NSView {
         needsDisplay = true
     }
 
+    var activeDisplayLaneCount: Int {
+        guard let model, model.isAllDisplaysMode, model.displayLanes.count > 1 else { return 1 }
+        return model.displayLanes.count
+    }
+
     var trackLayout: TimelineTrackLayout {
-        TimelineTrackLayout(in: bounds, visibleCaptureKinds: visibleCaptureKinds, showsSessions: showsSessions)
+        TimelineTrackLayout(in: bounds,
+                            visibleCaptureKinds: visibleCaptureKinds,
+                            showsSessions: showsSessions,
+                            screenLaneCount: activeDisplayLaneCount)
     }
 
     func refreshLayout() {

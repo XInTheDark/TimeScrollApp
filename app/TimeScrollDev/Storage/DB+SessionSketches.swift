@@ -60,7 +60,9 @@ extension DB {
 
   static func sessionSampleRows(fromMs: Int64, toMs: Int64, db: OpaquePointer) throws -> [SessionSampleRow] {
     let sql = """
-    SELECT s.id, s.started_at_ms, s.app_bundle_id, s.app_name,
+    SELECT s.id, s.started_at_ms,
+           CASE WHEN s.front_app_bundle_id IS NOT NULL OR s.front_app_name IS NOT NULL THEN NULLIF(s.front_app_bundle_id, '') ELSE s.app_bundle_id END,
+           CASE WHEN s.front_app_bundle_id IS NOT NULL OR s.front_app_name IS NOT NULL THEN s.front_app_name ELSE s.app_name END,
            COALESCE(s.text_store_id, r.text_store_id), k.sketch, k.text_store_id IS NOT NULL
     FROM ts_snapshot s
     LEFT JOIN ts_snapshot r ON s.text_store_id IS NULL AND r.id = s.text_ref_id

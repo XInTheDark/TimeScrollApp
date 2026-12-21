@@ -32,7 +32,7 @@ struct GeneralPane: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 320)
+                    .fixedSize()
                     .onChange(of: settings.textProcessingMode) { _, newValue in
                         if newValue == .accessibility && !Permissions.isAccessibilityGranted() {
                             showAccessibilityPrompt = true
@@ -49,7 +49,7 @@ struct GeneralPane: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 240)
+                        .fixedSize()
                     }
                 }
             } header: {
@@ -159,7 +159,7 @@ struct GeneralPane: View {
         case .accessibility:
             return "Direct mode reads text through macOS Accessibility and usually uses much less energy than OCR."
         case .ocr:
-            return "Legacy OCR works even when Accessibility text is unavailable, but it is slower and more power hungry."
+            return "OCR works even when Accessibility text is unavailable, but it is slower and more power hungry."
         case .none:
             return "Text extraction is disabled. Search and highlights will only use saved snapshot metadata."
         }

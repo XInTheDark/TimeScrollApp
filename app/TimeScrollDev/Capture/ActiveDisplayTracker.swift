@@ -16,16 +16,25 @@ final class ActiveDisplayTracker {
     }
 
     func isActive(_ displayID: CGDirectDisplayID) -> Bool {
-        let now = ProcessInfo.processInfo.systemUptime
-        if now - cachedAt > Self.cacheDuration {
-            cached = resolve()
-            cachedAt = now
-        }
-        return cached == displayID
+        activeDisplayID() == displayID
     }
 
-    private func resolve() -> CGDirectDisplayID? {
-        let pid = AppActivityTracker.shared.currentProcessIdentifier
+    /// Returns the captured display holding `pid`'s frontmost window (or the current frontmost app
+    /// when `pid` is nil), falling back to the display under the pointer.
+    func activeDisplayID(forPID pid: pid_t? = nil, forceRefresh: Bool = false) -> CGDirectDisplayID? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if forceRefresh || pid != nil || now - cachedAt > Self.cacheDuration {
+            let resolved = resolve(forPID: pid ?? AppActivityTracker.shared.currentProcessIdentifier)
+            if pid == nil || forceRefresh {
+                cached = resolved
+                cachedAt = now
+            }
+            return resolved
+        }
+        return cached
+    }
+
+    private func resolve(forPID pid: pid_t) -> CGDirectDisplayID? {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         // The list is front-to-back, so the first normal-layer window of the app is its frontmost.
         let window = windows.first {

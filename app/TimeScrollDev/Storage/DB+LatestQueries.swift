@@ -35,10 +35,11 @@ extension DB {
                      startMs: Int64? = nil,
                      endMs: Int64? = nil,
                      captureKinds: [CaptureKind]? = nil,
-                     audioSourceKinds: [AudioSourceKind]? = nil) throws -> [SnapshotMeta] {
+                     audioSourceKinds: [AudioSourceKind]? = nil,
+                     displayKeys: [String]? = nil) throws -> [SnapshotMeta] {
         try onReadQueueSync { db in
             var sql = """
-            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms
+            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key
             FROM ts_snapshot s
             LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id
             WHERE 1=1
@@ -52,7 +53,8 @@ extension DB {
             appendCaptureFilterSQL(to: &sql,
                                    alias: "s",
                                    captureKinds: captureKinds,
-                                   audioSourceKinds: audioSourceKinds)
+                                   audioSourceKinds: audioSourceKinds,
+                                   displayKeys: displayKeys)
             sql += " ORDER BY s.started_at_ms DESC LIMIT ? OFFSET ?;"
             var stmt: OpaquePointer?
             defer { sqlite3_finalize(stmt) }
@@ -67,7 +69,8 @@ extension DB {
             bindCaptureFilters(stmt: stmt,
                                index: &idx,
                                captureKinds: captureKinds,
-                               audioSourceKinds: audioSourceKinds)
+                               audioSourceKinds: audioSourceKinds,
+                               displayKeys: displayKeys)
             sqlite3_bind_int(stmt, idx, Int32(limit)); idx += 1
             sqlite3_bind_int(stmt, idx, Int32(offset))
             var rows: [SnapshotMeta] = []
@@ -86,7 +89,7 @@ extension DB {
             var stmt: OpaquePointer?
             defer { sqlite3_finalize(stmt) }
             let sql = """
-            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms
+            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key
             FROM ts_snapshot s
             LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id
             WHERE s.id=? LIMIT 1;
@@ -118,17 +121,22 @@ extension DB {
         }
     }
 
-    // Return (id, thumbPath) for rows with posters in the range [startMs, endMs]
-    func rowsWithThumbs(startMs: Int64, endMs: Int64) throws -> [(Int64, String)] {
+    // Return (id, thumbPath) for rows with posters in the range [startMs, endMs], optionally scoped to one HEVC segment stem.
+    func rowsWithThumbs(startMs: Int64, endMs: Int64, segmentStem: String? = nil) throws -> [(Int64, String)] {
         try onQueueSync {
             try openIfNeeded()
             guard let db = db else { return [] }
-            let sql = "SELECT id, thumb_path FROM ts_snapshot WHERE started_at_ms >= ? AND started_at_ms <= ? AND thumb_path IS NOT NULL;"
+            let sql = segmentStem == nil
+                ? "SELECT id, thumb_path FROM ts_snapshot WHERE started_at_ms >= ? AND started_at_ms <= ? AND thumb_path IS NOT NULL;"
+                : "SELECT id, thumb_path FROM ts_snapshot WHERE started_at_ms >= ? AND started_at_ms <= ? AND thumb_path IS NOT NULL AND path LIKE ?;"
             var stmt: OpaquePointer?
             defer { sqlite3_finalize(stmt) }
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
             sqlite3_bind_int64(stmt, 1, startMs)
             sqlite3_bind_int64(stmt, 2, endMs)
+            if let segmentStem {
+                sqlite3_bind_text(stmt, 3, "%/\(segmentStem).%", -1, SQLITE_TRANSIENT)
+            }
             var out: [(Int64, String)] = []
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let id = sqlite3_column_int64(stmt, 0)
@@ -171,8 +179,8 @@ extension DB {
                                includeContent: Bool) throws -> [SearchRowUnified] {
         try onReadQueueSync { db in
             let selectClause = includeContent
-                ? "SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, t.content"
-                : "SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms"
+                ? "SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key, t.content"
+                : "SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key"
             let fromClause = includeContent
                 ? "FROM ts_snapshot s LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id LEFT JOIN ts_text t ON t.rowid = s.id"
                 : "FROM ts_snapshot s LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id"
@@ -210,7 +218,7 @@ extension DB {
             sqlite3_bind_int(stmt, idx, Int32(offset))
             var rows: [SearchRowUnified] = []
             while sqlite3_step(stmt) == SQLITE_ROW {
-                if let row = makeSearchRowUnified(from: stmt, contentColumn: includeContent ? 11 : nil) {
+                if let row = makeSearchRowUnified(from: stmt, contentColumn: includeContent ? 12 : nil) {
                     rows.append(row)
                 }
             }

@@ -22,6 +22,33 @@ struct SnapshotMeta: Identifiable, Hashable {
     let audioSourceKind: AudioSourceKind?
     let audioAssetId: Int64?
     let audioDurationMs: Int64?
+    let displayKey: String?
+
+    init(id: Int64,
+         startedAtMs: Int64,
+         endedAtMs: Int64?,
+         path: String,
+         appBundleId: String?,
+         appName: String?,
+         thumbPath: String?,
+         captureKind: CaptureKind,
+         audioSourceKind: AudioSourceKind?,
+         audioAssetId: Int64?,
+         audioDurationMs: Int64?,
+         displayKey: String? = nil) {
+        self.id = id
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
+        self.path = path
+        self.appBundleId = appBundleId
+        self.appName = appName
+        self.thumbPath = thumbPath
+        self.captureKind = captureKind
+        self.audioSourceKind = audioSourceKind
+        self.audioAssetId = audioAssetId
+        self.audioDurationMs = audioDurationMs
+        self.displayKey = displayKey
+    }
 }
 
 // Search result row including raw text content for snippet building in UI
@@ -38,6 +65,35 @@ struct SearchResult: Identifiable, Hashable {
     let audioAssetId: Int64?
     let audioDurationMs: Int64?
     let content: String
+    let displayKey: String?
+
+    init(id: Int64,
+         startedAtMs: Int64,
+         endedAtMs: Int64?,
+         path: String,
+         appBundleId: String?,
+         appName: String?,
+         thumbPath: String?,
+         captureKind: CaptureKind,
+         audioSourceKind: AudioSourceKind?,
+         audioAssetId: Int64?,
+         audioDurationMs: Int64?,
+         content: String,
+         displayKey: String? = nil) {
+        self.id = id
+        self.startedAtMs = startedAtMs
+        self.endedAtMs = endedAtMs
+        self.path = path
+        self.appBundleId = appBundleId
+        self.appName = appName
+        self.thumbPath = thumbPath
+        self.captureKind = captureKind
+        self.audioSourceKind = audioSourceKind
+        self.audioAssetId = audioAssetId
+        self.audioDurationMs = audioDurationMs
+        self.content = content
+        self.displayKey = displayKey
+    }
 }
 
 
@@ -51,8 +107,8 @@ final class DB {
     private(set) var isKeyed = false
     private let plaintextOpenLock = NSLock()
     private var plaintextOpenBlockedValue = false
-    /// Set while the vault converts the database file: a plaintext connection opened then would
-    /// write into a file that is about to be replaced.
+    /// Set while the vault converts the database file or a storage move relocates it: a plaintext
+    /// connection opened then would write into a file that is about to be replaced or moved away.
     var plaintextOpenBlocked: Bool {
         get { plaintextOpenLock.lock(); defer { plaintextOpenLock.unlock() }; return plaintextOpenBlockedValue }
         set { plaintextOpenLock.lock(); plaintextOpenBlockedValue = newValue; plaintextOpenLock.unlock() }
@@ -110,6 +166,8 @@ final class DB {
 
     func openIfNeeded() throws {
         if db != nil { return }
+        // Its file may be in another folder, half moved; opening here would start an empty one.
+        if StorageMoveRecovery.isBlocking { throw StorageMoveRecovery.databaseError }
         try StoragePaths.withSecurityScope {
         // If vault is enabled but not unlocked, block DB access to avoid leaking metadata
         let vaultOn = (StoragePaths.sharedObject(forKey: "settings.vaultEnabled") != nil)
@@ -120,7 +178,7 @@ final class DB {
         // We defensively refuse plaintext open in that case to avoid accidental downgrade.
         if vaultOn && unlocked { throw NSError(domain: "TS.DB", code: -101, userInfo: [NSLocalizedDescriptionKey: "Encrypted vault active; use SQLCipherBridge.openWithUnwrappedKeySilently() first"]) }
         if vaultOn && !unlocked { throw NSError(domain: "TS.DB", code: -100, userInfo: [NSLocalizedDescriptionKey: "Vault locked"]) }
-        if plaintextOpenBlocked { throw NSError(domain: "TS.DB", code: -102, userInfo: [NSLocalizedDescriptionKey: "Encryption is being turned on"]) }
+        if plaintextOpenBlocked { throw NSError(domain: "TS.DB", code: -102, userInfo: [NSLocalizedDescriptionKey: "The database is being converted or moved"]) }
         // Resolve storage root (user-selected or default) and ensure it exists
         try StoragePaths.ensureRootExists()
         let url = StoragePaths.dbURL()
@@ -148,6 +206,7 @@ final class DB {
     /// Opens the encrypted database with `key`. Throws (leaving the database closed) when
     /// SQLCipher is unavailable or the file cannot be read with this key and the vault settings.
     func openWithSqlcipher(key: Data) throws {
+        if StorageMoveRecovery.isBlocking { throw StorageMoveRecovery.databaseError }
         // On the database queue, like every other use of the connection.
         try onQueueSync {
         try StoragePaths.withSecurityScope {
@@ -241,7 +300,10 @@ final class DB {
             capture_kind TEXT NOT NULL DEFAULT 'screen',
             source_kind TEXT,
             audio_asset_id INTEGER,
-            compaction_profile TEXT
+            compaction_profile TEXT,
+            display_key TEXT,
+            front_app_bundle_id TEXT,
+            front_app_name TEXT
         );
         CREATE TABLE IF NOT EXISTS ts_audio_asset (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -291,6 +353,8 @@ final class DB {
         """
         if sqlite3_exec(db, schema, nil, nil, nil) != SQLITE_OK { throw NSError(domain: "TS.DB", code: 2) }
         Self.createMetaTableIfNeeded(db: db)
+        Self.createDisplayTableIfNeeded(db: db)
+        Self.createDisplayTopologyTableIfNeeded(db: db)
         Self.createOCRLayoutTableIfNeeded(db: db)
         Self.createTextIndexIfNeeded(db: db)
         Self.createSessionSketchTableIfNeeded(db: db)
@@ -399,6 +463,24 @@ final class DB {
             if !columnExists("ts_snapshot", column: "compaction_profile") {
                 _ = sqlite3_exec(db, "ALTER TABLE ts_snapshot ADD COLUMN compaction_profile TEXT;", nil, nil, nil)
             }
+            if !columnExists("ts_snapshot", column: "display_key") {
+                _ = sqlite3_exec(db, "ALTER TABLE ts_snapshot ADD COLUMN display_key TEXT;", nil, nil, nil)
+            }
+            if !columnExists("ts_snapshot", column: "front_app_bundle_id") {
+                _ = sqlite3_exec(db, "ALTER TABLE ts_snapshot ADD COLUMN front_app_bundle_id TEXT;", nil, nil, nil)
+            }
+            if !columnExists("ts_snapshot", column: "front_app_name") {
+                _ = sqlite3_exec(db, "ALTER TABLE ts_snapshot ADD COLUMN front_app_name TEXT;", nil, nil, nil)
+            }
+            Self.createDisplayTableIfNeeded(db: db)
+            Self.createDisplayTopologyTableIfNeeded(db: db)
+            Self.backfillLegacyDisplayKeysIfNeeded(db: db)
+            // After the backfill: building the index once is cheaper than updating it for every
+            // backfilled row.
+            _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_snapshot_display_key_started_at_ms ON ts_snapshot(display_key, started_at_ms DESC);", nil, nil, nil)
+            // Few rows have a front app that differs from their own; without this, looking one
+            // up by it reads the whole table.
+            _ = sqlite3_exec(db, "CREATE INDEX IF NOT EXISTS idx_ts_snapshot_front_app ON ts_snapshot(front_app_bundle_id, started_at_ms DESC) WHERE front_app_bundle_id IS NOT NULL;", nil, nil, nil)
         }
         if !tableExists("ts_audio_asset") {
             let sql = """

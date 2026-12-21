@@ -17,6 +17,9 @@ struct SnapshotToolbar: View {
   @Binding var findQuery: String
   @Binding var isFinding: Bool
   let actions: SnapshotToolbarActions
+  /// True while multiple displays are shown side by side; per-frame copy/save/delete actions move
+  /// onto each monitor tile so the target monitor is never ambiguous.
+  var isAllDisplaysMode: Bool = false
   @FocusState private var findFocused: Bool
 
   private static let dateFormatter: DateFormatter = {
@@ -30,26 +33,30 @@ struct SnapshotToolbar: View {
     HStack(spacing: 2) {
       navigation
       SnapshotToolbarDivider()
-      Menu {
-        Button("Copy Image", action: actions.copyImage)
-        Button("Copy Text", action: actions.copyText)
-      } label: {
-        Image(systemName: "doc.on.doc")
+      if !isAllDisplaysMode {
+        Menu {
+          Button("Copy Image", action: actions.copyImage)
+          Button("Copy Text", action: actions.copyText)
+        } label: {
+          Image(systemName: "doc.on.doc")
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Copy")
+        .accessibilityLabel("Copy")
+        Button(action: actions.save) { Image(systemName: "square.and.arrow.down") }
+          .help("Save snapshot")
+          .accessibilityLabel("Save snapshot")
       }
-      .menuStyle(.button)
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("Copy")
-      .accessibilityLabel("Copy")
-      Button(action: actions.save) { Image(systemName: "square.and.arrow.down") }
-        .help("Save snapshot")
-        .accessibilityLabel("Save snapshot")
       find
       if let snapshot = model.selected {
         TimeWarpToolbarItems(snapshot: snapshot)
       }
-      SnapshotToolbarDivider()
-      more
+      if !isAllDisplaysMode {
+        SnapshotToolbarDivider()
+        more
+      }
     }
     .buttonStyle(SnapshotToolbarIconStyle())
     .padding(.horizontal, 8)
@@ -61,7 +68,7 @@ struct SnapshotToolbar: View {
   private var navigation: some View {
     HStack(spacing: 2) {
       Button(action: { model.prev() }) { Image(systemName: "chevron.left") }
-        .disabled(!(model.selectedIndex + 1 < model.metas.count))
+        .disabled(!model.canStepOlder)
         .help("Previous snapshot")
         .accessibilityLabel("Previous snapshot")
       TimelineDateButton(text: model.selected.map { Self.dateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval($0.startedAtMs) / 1000)) } ?? "",
@@ -69,7 +76,7 @@ struct SnapshotToolbar: View {
                          calendar: model.dayCalendar)
         .padding(.horizontal, 6)
       Button(action: { model.next() }) { Image(systemName: "chevron.right") }
-        .disabled(!(model.selectedIndex - 1 >= 0))
+        .disabled(!model.canStepNewer)
         .help("Next snapshot")
         .accessibilityLabel("Next snapshot")
     }

@@ -46,6 +46,7 @@ extension SnapshotRangeFilter {
               toMs: min(range.toMs, query.endMs.map { $0 + 1 } ?? range.toMs),
               appBundleIds: query.appBundleIds ?? [],
               captureKinds: query.captureKinds ?? [],
-              audioSourceKinds: query.audioSourceKinds ?? [])
+              audioSourceKinds: query.audioSourceKinds ?? [],
+              displayKeys: query.displayKeys ?? [])
   }
 }

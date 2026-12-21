@@ -29,7 +29,7 @@ struct CaptureModePopover: View {
                 .disabled(isAudioCaptureModeEnabled && !settings.captureScreenEnabled)
 
             if isAudioCaptureModeEnabled && !isWhisperModelInstalled {
-                Label("Download the selected Whisper model in Preferences before audio capture can start.",
+                Label("Download the selected Whisper model in Settings before audio capture can start.",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(.orange)
@@ -60,7 +60,7 @@ struct CaptureModePopover: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text("Audio uses the microphone and system-audio sources you’ve enabled in Preferences → Audio.")
+            Text("Audio uses the microphone and system-audio sources you’ve enabled in Settings ▸ Audio.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

@@ -17,13 +17,32 @@ extension TimelineBarNSView {
         let hoveredSession = showsSessions ? session(at: p) : nil
         // Over a session the preview is the screen snapshot under the cursor, plus the session's summary.
         let preferredCaptureKind = hoveredSession == nil ? trackLayout.preferredCaptureKind(at: p) : .screen
-        onHover?(t)
         hoverPreview.setSession(hoveredSession)
 
         if let idx = nearestMetaIndex(to: t, preferredCaptureKind: preferredCaptureKind),
            let m = model,
            m.metas.indices.contains(idx) {
-            hoverPreview.hover(index: idx, at: p, in: self) { [weak self] index in
+            let laneKey = displayKey(at: p)
+            if m.isAllDisplaysMode,
+               preferredCaptureKind == .screen || (preferredCaptureKind == nil && m.metas[idx].captureKind == .screen) {
+                let momentMs = m.metas[idx].startedAtMs
+                let frames = m.displayIndex.activeFrames(at: momentMs, selectedIndex: idx, metas: m.metas)
+                if frames.count > 1 {
+                    hoverPreview.hoverMultiDisplay(frames: frames,
+                                                   at: p,
+                                                   in: self,
+                                                   timeMs: momentMs,
+                                                   highlightedDisplayKey: laneKey) { [weak self] in
+                        guard let m = self?.model, m.metas.indices.contains(idx) else { return [] }
+                        return m.displayIndex.activeFrames(at: m.metas[idx].startedAtMs, selectedIndex: idx, metas: m.metas)
+                    }
+                    return
+                }
+            }
+            hoverPreview.hover(index: idx, at: p, in: self, displayName: { [weak self] meta in
+                guard let m = self?.model, m.displayIndex.hasMultipleDisplays else { return nil }
+                return m.displayLabel(for: meta.displayKey)
+            }) { [weak self] index in
                 // The debounced load can run after a live refresh replaced `metas`.
                 guard let metas = self?.model?.metas, metas.indices.contains(index) else { return nil }
                 return metas[index]
@@ -69,7 +88,7 @@ extension TimelineBarNSView {
             // A Warp point is there to warp back to: show that moment, with its saved windows or,
             // for a point without them, its Time Warp.
             isPressingSessionBand = true
-            onJump?(mark.timeMs, .screen)
+            onJump?(mark.timeMs, .screen, nil)
             if mark.hasWorkspace {
                 TimeWarpPointsWindowController.shared.present(timeMs: mark.timeMs)
             } else {
@@ -88,8 +107,12 @@ extension TimelineBarNSView {
             return
         }
         scrubCaptureKind = trackLayout.preferredCaptureKind(at: point)
+        scrubDisplayKey = displayKey(at: point)
         scrubTimeMs = nil
         scrub(toX: point.x)
+        if event.clickCount == 2, let laneKey = scrubDisplayKey, model?.isAllDisplaysMode == true {
+            onFocusDisplay?(laneKey)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -101,7 +124,11 @@ extension TimelineBarNSView {
         }
         guard model != nil, !isPressingSessionBand else { return }
         _ = autoscroll(with: event)
-        scrub(toX: convert(event.locationInWindow, from: nil).x)
+        let point = convert(event.locationInWindow, from: nil)
+        if let laneKey = displayKey(at: point) {
+            scrubDisplayKey = laneKey
+        }
+        scrub(toX: point.x)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -115,6 +142,7 @@ extension TimelineBarNSView {
             return
         }
         scrubCaptureKind = trackLayout.preferredCaptureKind(at: point)
+        scrubDisplayKey = displayKey(at: point)
         scrubTimeMs = nil
         scrub(toX: point.x)
     }
@@ -123,7 +151,22 @@ extension TimelineBarNSView {
         let t = timeAt(x: min(max(visibleRect.minX, x), visibleRect.maxX))
         guard t != scrubTimeMs else { return }
         scrubTimeMs = t
-        onJump?(t, scrubCaptureKind)
+        onJump?(t, scrubCaptureKind, scrubDisplayKey)
+    }
+
+    /// Returns the display key of the stacked lane under `point` in `All` mode, or nil otherwise.
+    func displayKey(at point: NSPoint) -> String? {
+        guard let model,
+              model.isAllDisplaysMode,
+              model.displayLanes.count > 1,
+              let screenRect = trackLayout.screenRect,
+              screenRect.insetBy(dx: 0, dy: -4).contains(point),
+              let laneIdx = TimelineDisplayLanePlanner.laneIndex(at: point.y,
+                                                                 in: screenRect,
+                                                                 laneCount: model.displayLanes.count) else {
+            return nil
+        }
+        return model.displayLanes[laneIdx].display.key
     }
 
     /// Selects the session's first snapshot and zooms so the session fills most of the viewport.
@@ -136,7 +179,7 @@ extension TimelineBarNSView {
                                                     compressedGapWidth: TimelineAxisLayout.compressedGapWidth,
                                                     range: TimelineModel.minMsPerPoint...TimelineModel.maxMsPerPoint)
         let leadingX = max(0, (clip.bounds.width - targetWidth) / 2)
-        onJump?(session.startMs, .screen)
+        onJump?(session.startMs, .screen, nil)
         if abs(msPerPoint - model.msPerPoint) > 0.5 {
             zoomAnchor = (session.startMs, leadingX)
             model.msPerPoint = msPerPoint
@@ -159,7 +202,6 @@ extension TimelineBarNSView {
     }
 
     func cancelTimelineHoverPreview() {
-        onHoverExit?()
         dismissHoverPopover()
     }
 }

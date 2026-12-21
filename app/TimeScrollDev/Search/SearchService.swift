@@ -62,14 +62,16 @@ final class SearchService {
                      startMs: Int64? = nil,
                      endMs: Int64? = nil,
                      captureKinds: [CaptureKind]? = nil,
-                     audioSourceKinds: [AudioSourceKind]? = nil) -> [SnapshotMeta] {
+                     audioSourceKinds: [AudioSourceKind]? = nil,
+                     displayKeys: [String]? = nil) -> [SnapshotMeta] {
         return (try? DB.shared.latestMetas(limit: limit,
                                            offset: offset,
                                            appBundleIds: appBundleIds,
                                            startMs: startMs,
                                            endMs: endMs,
                                            captureKinds: captureKinds,
-                                           audioSourceKinds: audioSourceKinds)) ?? []
+                                           audioSourceKinds: audioSourceKinds,
+                                           displayKeys: displayKeys)) ?? []
     }
 
     // Build a legacy single-string preview honoring fuzziness & phrase rules.
@@ -87,6 +89,7 @@ final class SearchService {
                      endMs: Int64? = nil,
                      captureKinds: [CaptureKind]? = nil,
                      audioSourceKinds: [AudioSourceKind]? = nil,
+                     displayKeys: [String]? = nil,
                      newestFirst: Bool = true,
                      limit: Int = 1000,
                      offset: Int = 0) -> [SnapshotMeta] {
@@ -97,6 +100,7 @@ final class SearchService {
                                            endMs: endMs,
                                            captureKinds: captureKinds,
                                            audioSourceKinds: audioSourceKinds,
+                                           displayKeys: displayKeys,
                                            newestFirst: newestFirst,
                                            limit: limit,
                                            offset: offset)) ?? []
@@ -171,6 +175,7 @@ final class SearchService {
                        endMs: Int64?,
                        captureKinds: [CaptureKind]? = nil,
                        audioSourceKinds: [AudioSourceKind]? = nil,
+                       displayKeys: [String]? = nil,
                        limit: Int,
                        offset: Int = 0) -> [SnapshotMeta] {
         let results = searchAIResults(query,
@@ -182,18 +187,23 @@ final class SearchService {
                                       includesContent: false,
                                       limit: limit,
                                       offset: offset)
-        return results.map { r in
-            SnapshotMeta(id: r.id,
-                         startedAtMs: r.startedAtMs,
-                         endedAtMs: r.endedAtMs,
-                         path: r.path,
-                         appBundleId: r.appBundleId,
-                         appName: r.appName,
-                         thumbPath: r.thumbPath,
-                         captureKind: r.captureKind,
-                         audioSourceKind: r.audioSourceKind,
-                         audioAssetId: r.audioAssetId,
-                         audioDurationMs: r.audioDurationMs)
+        let allowedDisplays = displayKeys.flatMap { $0.isEmpty ? nil : Set($0) }
+        return results.compactMap { r in
+            if let allowedDisplays, r.captureKind == .screen {
+                guard let key = r.displayKey, allowedDisplays.contains(key) else { return nil }
+            }
+            return SnapshotMeta(id: r.id,
+                                startedAtMs: r.startedAtMs,
+                                endedAtMs: r.endedAtMs,
+                                path: r.path,
+                                appBundleId: r.appBundleId,
+                                appName: r.appName,
+                                thumbPath: r.thumbPath,
+                                captureKind: r.captureKind,
+                                audioSourceKind: r.audioSourceKind,
+                                audioAssetId: r.audioAssetId,
+                                audioDurationMs: r.audioDurationMs,
+                                displayKey: r.displayKey)
         }
     }
 

@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !TestHostEnvironment.isRunningUnitTests else { return }
         print("[App] applicationDidFinishLaunching")
         _ = UsageTracker.shared // Records the launch time before capture can write a snapshot.
+        _ = DisplayTopologyTracker.shared
         let bundleId = Bundle.main.bundleIdentifier ?? "(nil)"
         let lib = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?.path ?? "(unknown)"
         print("[Prefs] Launch bundle=\(bundleId) libraryDir=\(lib)")
@@ -90,31 +91,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.installUpdateNotificationObservers()
             self?.installSleepWakeObservers()
             self?.installScreenSaverObserver()
-            StorageMaintenanceManager.shared.start()
             MCPBridgeServer.shared.start()
-            BackgroundSummaryRunner.shared.start()
-            // Show onboarding when the currently configured capture/text modes still need permissions,
-            // or when setup relaunched to pick up newly granted ones.
-            let captureSelection = CaptureModeSelection(settings: SettingsStore.shared)
-            let hasRequiredPermissions = Permissions.hasRequiredCapturePermissions(
-                for: captureSelection,
-                textProcessingMode: SettingsStore.shared.textProcessingMode
-            )
-            if !hasRequiredPermissions || OnboardingResume.isPending() {
-                self?.showOnboardingWindow()
+            // A storage move the last run did not survive left the data in two folders. Nothing
+            // that reads or writes it starts until that is settled.
+            if StorageMoveRecovery.isBlocking {
+                StorageMoveRecoveryPrompt.shared.whenResolved = { [weak self] in self?.startUsingStorage() }
+                StorageMoveRecoveryPrompt.shared.present()
             } else {
-                self?.applyAutoStartCaptureIfNeeded()
-                self?.showSummarySetupIfNeeded()
+                self?.startUsingStorage()
             }
-            // Prompt unlock if vault is enabled
-            if SettingsStore.shared.vaultEnabled {
-                Task { await VaultManager.shared.unlock(presentingWindow: NSApp.keyWindow) }
-            } else {
-                Task { await AudioSegmentProcessor.shared.resumePendingWork() }
-            }
-            // A link that launched the app has waited for the window and vault state.
-            Task { await DeepLinkHandler.shared.appBecameReady() }
         }
+    }
+
+    /// The part of launch that needs the storage folder: maintenance, setup, capture and the vault.
+    private func startUsingStorage() {
+        StorageMaintenanceManager.shared.start()
+        BackgroundSummaryRunner.shared.start()
+        // Show onboarding when the currently configured capture/text modes still need permissions,
+        // or when setup relaunched to pick up newly granted ones.
+        let captureSelection = CaptureModeSelection(settings: SettingsStore.shared)
+        let hasRequiredPermissions = Permissions.hasRequiredCapturePermissions(
+            for: captureSelection,
+            textProcessingMode: SettingsStore.shared.textProcessingMode
+        )
+        if !hasRequiredPermissions || OnboardingResume.isPending() {
+            showOnboardingWindow()
+        } else {
+            applyAutoStartCaptureIfNeeded()
+            showSummarySetupIfNeeded()
+        }
+        // Prompt unlock if vault is enabled
+        if SettingsStore.shared.vaultEnabled {
+            Task { await VaultManager.shared.unlock(presentingWindow: NSApp.keyWindow) }
+        } else {
+            Task { await AudioSegmentProcessor.shared.resumePendingWork() }
+        }
+        // A link that launched the app has waited for the window and vault state.
+        Task { await DeepLinkHandler.shared.appBecameReady() }
     }
 
     deinit {
@@ -130,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !terminationPreparationStarted else { return .terminateLater }
         terminationPreparationStarted = true
         Task { @MainActor in
+            // A storage move in progress finishes first; exiting mid-move would split the data.
+            await StorageMigrationManager.shared.waitUntilIdle()
             await AppState.shared.shutdown()
             if SettingsStore.shared.vaultEnabled {
                 await VaultManager.shared.lockAfterCaptureStoppedForTermination()
@@ -142,6 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Dock click with no visible window: show the existing timeline window instead of letting
     // SwiftUI create another one next to it.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        // The MCP helper opens the app when nobody answers its socket; if this process is running
+        // and still got that request, its socket was displaced. Take the path back.
+        if !TestHostEnvironment.isRunningUnitTests { MCPBridgeServer.shared.ensureListening() }
         if !flag { showMainWindow() }
         return false
     }
@@ -161,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         StorageMaintenanceManager.shared.stop()
         MCPBridgeServer.shared.stop()
         UsageTracker.shared.appWillTerminate()
+        DisplayTopologyTracker.shared.appWillTerminate()
         UserDefaults.standard.synchronize()
     }
 }

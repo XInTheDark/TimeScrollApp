@@ -15,7 +15,7 @@ final class SnapshotRangeTestDatabase: @unchecked Sendable {
     exec("""
     CREATE TABLE ts_snapshot (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at_ms INTEGER NOT NULL, path TEXT NOT NULL, thumb_path TEXT,
                               app_bundle_id TEXT, app_name TEXT, text_ref_id INTEGER, text_store_id INTEGER, audio_asset_id INTEGER,
-                              capture_kind TEXT NOT NULL DEFAULT 'screen', source_kind TEXT);
+                              capture_kind TEXT NOT NULL DEFAULT 'screen', source_kind TEXT, display_key TEXT);
     CREATE INDEX idx_started ON ts_snapshot(started_at_ms DESC);
     CREATE INDEX idx_app ON ts_snapshot(app_bundle_id, started_at_ms DESC);
     CREATE INDEX idx_capture ON ts_snapshot(capture_kind, started_at_ms DESC);

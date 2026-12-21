@@ -37,19 +37,32 @@ struct MCPToolTests {
 
   // MARK: search_timescroll
 
-  @Test func searchArgumentsGetTheirDefaultsAndLimits() {
-    let plain = MCPSearchTool.request(from: [:])
+  @Test func searchArgumentsGetTheirDefaultsAndLimits() throws {
+    let plain = try MCPSearchTool.request(from: [:])
     #expect(plain.query == nil)
     #expect(plain.maxResults == 20)
     #expect(!plain.includeImages && !plain.textOnly)
     #expect(plain.startMs == nil && plain.endMs == nil && plain.apps == nil)
 
-    let full = MCPSearchTool.request(from: ["query": "vault", "max_results": 500, "include_images": true, "text_only": true,
+    let full = try MCPSearchTool.request(from: ["query": "vault", "max_results": 500, "include_images": true, "text_only": true,
                                             "apps": [String](), "date_range": ["from": "2026-12-16", "to": "2026-12-16"]])
     #expect(full.maxResults == 100)
     #expect(full.includeImages && full.textOnly)
     #expect(full.apps == nil)
     #expect(full.endMs! - full.startMs! == Int64(86_400_000 - 1))
+  }
+
+  /// An unreadable bound used to be dropped, which searched all of time without saying so.
+  @Test func aSearchDateThatCannotBeReadIsAnError() throws {
+    #expect(throws: MCPToolError.self) { try MCPSearchTool.request(from: ["date_range": ["from": "yesterday"]]) }
+    #expect(throws: MCPToolError.self) { try MCPSearchTool.request(from: ["date_range": ["to": 20261216]]) }
+    #expect(throws: MCPToolError.self) {
+      try MCPSearchTool.request(from: ["date_range": ["from": "2026-12-17", "to": "2026-12-16"]])
+    }
+    // Either bound alone, or none, is still fine.
+    let open = try MCPSearchTool.request(from: ["date_range": ["from": "2026-12-16"]])
+    #expect(open.startMs != nil && open.endMs == nil)
+    #expect(try MCPSearchTool.request(from: ["date_range": [String: Any]()]).startMs == nil)
   }
 
   @Test func searchRowsCarryTheLinkAndPlaceInOrder() throws {

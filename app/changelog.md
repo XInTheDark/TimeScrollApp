@@ -1,3 +1,30 @@
+# v2.5.1 - 2026-12-21
+
+This update adds proper support for more than one display, and fixes issues found in 2.5.0.
+
+## Multiple displays
+
+Each display now has its own history. When more than one display was recorded, a switcher appears at the top of the snapshot: pick a display, or choose **All** to see them side by side. Press 1–9 to switch displays and 0 for All.
+
+- In All, the timeline shows one lane per display.
+- Search, the timeline's filters, and timelapse export can each be limited to the displays you choose. Timelapse can also export all displays side by side.
+- Time per app and sessions now follow the app you were using, not whatever was showing on another display.
+- MCP results name their `display`, and `get_screen_at` returns the screen of every display.
+
+## Fixes and changes
+
+- If TimeScroll quits while moving your data to a new storage folder, it now asks at the next launch whether to finish the move or stay with the old folder.
+- The **Restore Windows…** preview shows the displays connected right now, and restored windows stay clear of the menu bar and the Dock.
+- Pressing Return in the search field now opens the selected result instead of running the same search again.
+- Deleting a range and starting capture now tell you why when they can't go ahead.
+- Fixed snapshots showing the wrong frame after a time zone or clock change.
+- Fixed Copy copying the previous snapshot while the next one was still loading.
+- Fixed TimeScroll quitting when an MCP client disconnected in the middle of a reply.
+- Lower CPU usage while moving the mouse over the timeline.
+- Other fixes for the vault, storage moves, Time Warp, and MCP.
+
+---
+
 # v2.5.0 - 2026-12-20
 
 This update redesigns search and expands Warp points to save your whole workspace, including every open window and its position.

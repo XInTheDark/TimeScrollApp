@@ -14,7 +14,17 @@ enum TimelapseExporter {
     }
     try check()
     let endMs = min(options.endMs, Int64(Date().timeIntervalSince1970 * 1000))
-    let summary = try DB.shared.timelapseSummary(fromMs: options.startMs, toMs: endMs)
+    let filterDisplayKey: String? = {
+      if case .single(let key) = options.displaySelection { return key }
+      return nil
+    }()
+    let compositeDisplays: [DisplayInfo] = {
+      guard options.displaySelection == .sideBySide else { return [] }
+      return ((try? DB.shared.displaysInRange(fromMs: options.startMs, toMs: endMs)) ?? []).map(\.display)
+    }()
+    let isSideBySide = options.displaySelection == .sideBySide && compositeDisplays.count > 1
+
+    let summary = try DB.shared.timelapseSummary(fromMs: options.startMs, toMs: endMs, displayKey: filterDisplayKey)
     guard summary.count > 0 else { throw TimelapseError.empty }
 
     // UsageTracker records capture start/stop, independently of activity grouping and deduplication.
@@ -27,7 +37,7 @@ enum TimelapseExporter {
     func nextFrame() throws -> TimelapseFrame? {
       try check()
       if pageIndex == page.count {
-        page = try DB.shared.timelapseFrames(fromMs: options.startMs, toMs: endMs, throughID: summary.maxID, after: cursor)
+        page = try DB.shared.timelapseFrames(fromMs: options.startMs, toMs: endMs, throughID: summary.maxID, after: cursor, displayKey: filterDisplayKey)
         pageIndex = 0
       }
       guard pageIndex < page.count else { return nil }
@@ -54,18 +64,66 @@ enum TimelapseExporter {
       return nil
     }
     guard var current = try await nextReadable() else { throw TimelapseError.unreadable(options.startMs) }
-    let size = options.quality.size(width: max(summary.width, current.image.width), height: max(summary.height, current.image.height))
+    let size: CGSize = isSideBySide
+      ? TimelapseCompositeRenderer.compositeSize(for: compositeDisplays,
+                                                 fallbackSingleWidth: max(summary.width, current.image.width),
+                                                 fallbackSingleHeight: max(summary.height, current.image.height),
+                                                 quality: options.quality)
+      : options.quality.size(width: max(summary.width, current.image.width), height: max(summary.height, current.image.height))
     let output = TimelapseOutputFile(destination: destination)
     defer { output.discard() }
     let writer = try TimelapseVideoWriter(url: output.temporary, size: size)
     do {
-      while true {
-        try check()
-        let next = try await nextReadable()
-        try await writer.append(image: current.image, frame: current.frame, at: timing.seconds, timestamp: options.timestamp, check: check)
-        timing.advance(from: current.frame.timeMs, to: next?.frame.timeMs)
-        guard let next else { break }
-        current = next
+      if isSideBySide {
+        var latestByDisplay: [String: CGImage] = [:]
+        var latestTimeByDisplay: [String: Int64] = [:]
+        func record(_ item: (frame: TimelapseFrame, image: CGImage)) {
+          guard let key = item.frame.displayKey else { return }
+          latestByDisplay[key] = item.image
+          latestTimeByDisplay[key] = item.frame.timeMs
+        }
+        func pruneStale(relativeTo timeMs: Int64) {
+          for (key, lastMs) in latestTimeByDisplay where timeMs - lastMs > DisplayTimelineIndex.captureBreakMs {
+            latestByDisplay.removeValue(forKey: key)
+            latestTimeByDisplay.removeValue(forKey: key)
+          }
+        }
+        record(current)
+        var pending = try await nextReadable()
+        while true {
+          try check()
+          var momentTime = current.frame.timeMs
+          // Coalesce near-simultaneous frames from different monitors into one composite tick.
+          while let next = pending,
+                next.frame.timeMs - momentTime <= DisplayTimelineIndex.momentMergeMs,
+                next.frame.displayKey != current.frame.displayKey {
+            record(next)
+            momentTime = next.frame.timeMs
+            current = next
+            pending = try await nextReadable()
+          }
+          pruneStale(relativeTo: momentTime)
+          try await writer.appendComposite(imagesByDisplayKey: latestByDisplay,
+                                           displays: compositeDisplays,
+                                           timeMs: momentTime,
+                                           at: timing.seconds,
+                                           timestamp: options.timestamp,
+                                           check: check)
+          timing.advance(from: momentTime, to: pending?.frame.timeMs)
+          guard let next = pending else { break }
+          current = next
+          record(current)
+          pending = try await nextReadable()
+        }
+      } else {
+        while true {
+          try check()
+          let next = try await nextReadable()
+          try await writer.append(image: current.image, frame: current.frame, at: timing.seconds, timestamp: options.timestamp, check: check)
+          timing.advance(from: current.frame.timeMs, to: next?.frame.timeMs)
+          guard let next else { break }
+          current = next
+        }
       }
       try check()
       try await writer.finish(at: timing.seconds)

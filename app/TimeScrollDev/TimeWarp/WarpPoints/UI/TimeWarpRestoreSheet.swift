@@ -2,8 +2,7 @@ import SwiftUI
 
 /// Restoring moves windows, so it is its own step: what goes where, then confirm.
 struct TimeWarpRestoreSheet: View {
-  let windows: [TimeWarpWorkspace.Window]
-  let displays: [TimeWarpDisplay]
+  let layout: TimeWarpRestoreLayout
   let onCancel: () -> Void
   let onRestore: () -> Void
 
@@ -11,9 +10,9 @@ struct TimeWarpRestoreSheet: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Restore Windows")
         .font(.headline)
-      TimeWarpLayoutPreview(windows: windows, displays: displays)
+      TimeWarpLayoutPreview(layout: layout)
         .frame(height: 220)
-      Text("Closed windows are reopened and moved to these places. Other windows stay where they are.")
+      Text("Windows are moved to these places, and closed ones are reopened first. Windows of other apps stay where they are.")
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -21,7 +20,7 @@ struct TimeWarpRestoreSheet: View {
         Spacer()
         Button("Cancel", action: onCancel)
           .keyboardShortcut(.cancelAction)
-        Button(windows.count == 1 ? "Restore 1 Window" : "Restore \(windows.count) Windows", action: onRestore)
+        Button(layout.windows.count == 1 ? "Restore 1 Window" : "Restore \(layout.windows.count) Windows", action: onRestore)
           .keyboardShortcut(.defaultAction)
       }
     }

@@ -20,6 +20,7 @@ enum TimeWarpPointText {
   }
 
   static func restoreResult(_ result: TimeWarpWorkspaceRestorer.Result) -> String {
+    if result.needsAccessibility { return "Restoring windows needs Accessibility access" }
     let total = result.restored + result.notRestored
     let windows = total == 1 ? "window" : "windows"
     return result.notRestored == 0 ? "Restored \(total) \(windows)" : "Restored \(result.restored) of \(total) \(windows)"

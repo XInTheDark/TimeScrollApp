@@ -21,7 +21,8 @@ struct SearchReturnBar: View {
         .monospacedDigit()
         .fixedSize()
       Button { onStep(1) } label: { Image(systemName: "chevron.down") }
-        .disabled((model.selectedPosition ?? 0) >= model.rows.count - 1)
+        // At the last result read so far, the next one may still be unread.
+        .disabled((model.selectedPosition ?? 0) >= model.rows.count - 1 && (model.isExhausted || model.isLoading))
         .help("Next result (⌘G)")
         .accessibilityLabel("Next result")
       if let row = model.selected {

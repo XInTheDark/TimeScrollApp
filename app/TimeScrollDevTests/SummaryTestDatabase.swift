@@ -18,6 +18,7 @@ final class SummaryTestDatabase: SummaryDatabase, @unchecked Sendable {
     BenchmarkEncryption.applyIfRequested(to: db)
     exec("""
     CREATE TABLE ts_snapshot (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at_ms INTEGER NOT NULL, app_bundle_id TEXT, app_name TEXT,
+                              front_app_bundle_id TEXT, front_app_name TEXT,
                               text_ref_id INTEGER, text_store_id INTEGER, capture_kind TEXT NOT NULL DEFAULT 'screen');
     CREATE INDEX idx_capture ON ts_snapshot(capture_kind, started_at_ms DESC);
     CREATE INDEX idx_app ON ts_snapshot(app_bundle_id, started_at_ms DESC);

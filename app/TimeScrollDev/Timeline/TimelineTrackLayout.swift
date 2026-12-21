@@ -10,10 +10,14 @@ struct TimelineTrackLayout {
     /// Nil unless sessions are shown and the rows still fit below the band at their compact sizes.
     let sessionRect: NSRect?
 
-    init(in bounds: NSRect, visibleCaptureKinds: Set<CaptureKind>, showsSessions: Bool = false) {
+    init(in bounds: NSRect,
+         visibleCaptureKinds: Set<CaptureKind>,
+         showsSessions: Bool = false,
+         screenLaneCount: Int = 1) {
         let bottomInset: CGFloat = 12
         let hasScreen = visibleCaptureKinds.contains(.screen)
         let hasAudio = visibleCaptureKinds.contains(.audio)
+        let clampedLanes = max(1, screenLaneCount)
         // With the band, rows may shrink a little so it fits at the default timeline height.
         let bandTopInset = Self.sessionBandY + TimelineSessionBandRenderer.height + Self.sessionBandGap
         let compactRows = (hasScreen ? 18 : 0) + (hasAudio ? 14 : 0) + (hasScreen && hasAudio ? 5 : 0) as CGFloat
@@ -25,6 +29,14 @@ struct TimelineTrackLayout {
         let rowSpacing: CGFloat = hasScreen && hasAudio ? (showsBand ? 5 : 8) : 0
         let screenHeight: CGFloat = {
             guard hasScreen else { return 0 }
+            if clampedLanes > 1 {
+                let preferred = CGFloat(clampedLanes) * 14 + CGFloat(clampedLanes - 1) * TimelineDisplayLanePlanner.laneSpacing
+                if hasAudio {
+                    let maxAllowed = max(screenMin, usableHeight - audioMin - rowSpacing)
+                    return min(maxAllowed, min(48, max(screenMin, preferred)))
+                }
+                return min(usableHeight, min(56, max(screenMin + 2, preferred)))
+            }
             if hasAudio {
                 return min(28, max(screenMin, usableHeight * 0.38))
             }
@@ -33,7 +45,8 @@ struct TimelineTrackLayout {
         let audioHeight: CGFloat = {
             guard hasAudio else { return 0 }
             if hasScreen {
-                return min(24, max(audioMin, screenHeight * 0.8))
+                let maxAllowed = max(audioMin, usableHeight - screenHeight - rowSpacing)
+                return min(maxAllowed, min(24, max(audioMin, screenHeight * 0.8)))
             }
             return min(24, max(audioMin, usableHeight * 0.42))
         }()

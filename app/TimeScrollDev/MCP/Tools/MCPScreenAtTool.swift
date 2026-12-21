@@ -51,18 +51,23 @@ enum MCPScreenAtTool {
                                           "nearest_before": .optional(reply.nearestBefore),
                                           "nearest_after": .optional(reply.nearestAfter)]).text)]
         }
-        var fields: [(String, MCPJSON?)] = [
-            ("time", .string(screen.time)),
-            ("link", .string(screen.link)),
-            ("requested_time", .optional(reply.requestedTime)),
-            ("seconds_from_request", .int(Int64(screen.secondsFromRequest))),
-            ("screen_unchanged", screen.screenUnchanged ? .bool(true) : nil),
-            ("app", .string(screen.app))
-        ]
-        fields += screen.place?.fields ?? []
-        fields += [("ocr_text", .string(screen.ocrText)), ("has_image", .bool(screen.imageJPEG != nil))]
-        var content: [MCPContent] = [.text(MCPJSON.record(fields).text)]
-        if let image = screen.imageJPEG { content.append(.jpeg(image)) }
+        var content: [MCPContent] = []
+        let allScreens = [screen] + (reply.additionalScreens ?? [])
+        for entry in allScreens {
+            var fields: [(String, MCPJSON?)] = [
+                ("time", .string(entry.time)),
+                ("link", .string(entry.link)),
+                ("requested_time", .optional(reply.requestedTime)),
+                ("seconds_from_request", .int(Int64(entry.secondsFromRequest))),
+                ("screen_unchanged", entry.screenUnchanged ? .bool(true) : nil),
+                ("display", .optional(entry.display)),
+                ("app", .string(entry.app))
+            ]
+            fields += entry.place?.fields ?? []
+            fields += [("ocr_text", .string(entry.ocrText)), ("has_image", .bool(entry.imageJPEG != nil))]
+            content.append(.text(MCPJSON.record(fields).text))
+            if let image = entry.imageJPEG { content.append(.jpeg(image)) }
+        }
         return content
     }
 }

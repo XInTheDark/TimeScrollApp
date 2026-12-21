@@ -18,6 +18,7 @@ extension TimelineUnifiedView {
       captureKinds: model.selectedCaptureKinds.isEmpty ? nil : model.selectedCaptureKinds.sorted { $0.rawValue < $1.rawValue },
       audioSourceKinds: model.selectedAudioSourceKinds.isEmpty
         ? nil : model.selectedAudioSourceKinds.sorted { $0.rawValue < $1.rawValue },
+      displayKeys: model.selectedDisplayKeys.isEmpty ? nil : model.selectedDisplayKeys.sorted(),
       startMs: model.startMs,
       endMs: model.endMs,
       fuzziness: settings.fuzziness,
@@ -28,7 +29,8 @@ extension TimelineUnifiedView {
     Binding(
       get: {
         SearchFilters(start: startDate, end: endDate, appBundleIds: model.selectedAppBundleIds,
-                      captureKinds: model.selectedCaptureKinds, audioSourceKinds: model.selectedAudioSourceKinds)
+                      captureKinds: model.selectedCaptureKinds, audioSourceKinds: model.selectedAudioSourceKinds,
+                      displayKeys: model.selectedDisplayKeys)
       },
       set: { filters in
         startDate = filters.start
@@ -38,6 +40,7 @@ extension TimelineUnifiedView {
         model.selectedAppBundleIds = filters.appBundleIds
         model.selectedCaptureKinds = filters.captureKinds
         model.selectedAudioSourceKinds = filters.audioSourceKinds
+        model.selectedDisplayKeys = filters.displayKeys
       })
   }
 
@@ -102,7 +105,11 @@ extension TimelineUnifiedView {
   private func stepResultOnTimeline(by step: Int) {
     guard var position = search.selectedPosition else { return }
     repeat { position += step } while search.rows.indices.contains(position) && search.rows[position].screens.isEmpty
-    guard search.rows.indices.contains(position) else { return }
+    guard search.rows.indices.contains(position) else {
+      // Past the last result read so far: read on, so the next press has somewhere to go.
+      if step > 0 { search.loadMore() }
+      return
+    }
     search.select(search.rows[position].id)
     showResultInTimeline()
   }
@@ -126,8 +133,11 @@ extension TimelineUnifiedView {
   func handleSearchKey(_ event: NSEvent, in window: NSWindow) -> Bool {
     let isTyping = window.firstResponder is NSText
     if showingResults {
+      // Text still being composed (an input method's candidates) takes its own Return.
+      let isComposing = (window.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+      let showsTypedSearch = isTyping && !isComposing && search.selected != nil && search.criteria == searchCriteria
       guard let command = SearchKeyCommand.inResults(keyCode: event.keyCode, modifiers: event.modifierFlags,
-                                                     isTyping: isTyping) else { return false }
+                                                     isTyping: isTyping, showsTypedSearch: showsTypedSearch) else { return false }
       // A selection in the preview's text copies itself.
       if command == .copyText, window.firstResponder is NSTextView { return false }
       if isTyping { window.makeFirstResponder(nil) }

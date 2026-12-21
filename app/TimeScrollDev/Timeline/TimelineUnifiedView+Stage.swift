@@ -80,13 +80,13 @@ extension TimelineUnifiedView {
                                          selectedSearchRow: search.selectedID,
                                          onSearchMark: openSearchMark,
                                          rangeSelection: rangeSelection,
-                                         onJump: { time, preferredCaptureKind in
+                                         onFocusDisplay: { key in model.selectDisplay(key) },
+                                         onJump: { time, preferredCaptureKind, preferredDisplayKey in
                                              model.jump(to: time,
                                                         preferredCaptureKind: preferredCaptureKind,
+                                                        preferredDisplayKey: preferredDisplayKey,
                                                         visibleCaptureKinds: visibleTimelineCaptureKinds)
-                                         },
-                                         onHover: { t in model.hoverTimeMs = t },
-                                         onHoverExit: { model.hoverTimeMs = nil })
+                                         })
                         .frame(height: timelineCanvasHeight)
                 }
 

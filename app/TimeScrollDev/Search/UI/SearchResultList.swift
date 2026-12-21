@@ -20,6 +20,7 @@ struct SearchResultList: View {
           }
           ForEach(model.rows) { row in
             SearchResultListRow(row: row, matcher: matcher, isSelected: row.id == model.selectedID,
+                                displayLabel: model.displayLabel(for: row.screens.first),
                                 onSelect: { model.select(row.id) },
                                 onOpen: { model.select(row.id); onShow() })
               .id(row.id)

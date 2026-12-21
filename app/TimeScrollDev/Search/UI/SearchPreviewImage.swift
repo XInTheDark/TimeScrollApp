@@ -42,6 +42,8 @@ struct SearchPreviewImage: View {
   private func load() async {
     try? await Task.sleep(nanoseconds: image == nil ? 0 : Self.settleNanoseconds)
     guard !Task.isCancelled else { return }
+    // The screen before this one failing says nothing about this one.
+    isUnavailable = false
     let screen = screen, matcher = matcher, chrome = chrome
     let showsHighlights = SettingsStore.shared.showHighlights
     let loaded = await Task.detached(priority: .userInitiated) {

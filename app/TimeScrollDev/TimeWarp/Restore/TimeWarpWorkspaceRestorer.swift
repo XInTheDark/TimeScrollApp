@@ -8,10 +8,19 @@ enum TimeWarpWorkspaceRestorer {
   struct Result: Equatable, Sendable {
     var restored = 0
     var notRestored = 0
+    /// Nothing was tried: windows can't be found or moved without Accessibility access.
+    var needsAccessibility = false
   }
 
-  static func restore(_ windows: [TimeWarpWorkspace.Window]) async -> Result {
+  static func restore(_ windows: [TimeWarpWorkspace.Window],
+                      isTrusted: () -> Bool = { AXIsProcessTrusted() }) async -> Result {
+    // Without Accessibility no open window can be seen, so every saved one would look closed and
+    // be opened again, and none of them could be moved.
+    guard isTrusted() else {
+      return Result(restored: 0, notRestored: windows.count, needsAccessibility: true)
+    }
     let displays = TimeWarpDisplay.current()
+    let usable = await MainActor.run { TimeWarpUsableFrames.current() }
     var claimed: [AXUIElement] = []
     var result = Result()
     // Windows still showing what they did are matched first, so no other saved window takes them.
@@ -34,8 +43,7 @@ enum TimeWarpWorkspaceRestorer {
       }
       // Full-screen windows have their own Space; moving them would only fight it.
       if !window.isFullScreen, !TimeWarpAXWindow.isFullScreen(element) {
-        TimeWarpAXWindow.move(element, to: TimeWarpWindowGeometry.placement(saved: window.frame, savedDisplay: window.display,
-                                                                            displays: displays))
+        TimeWarpAXWindow.move(element, to: TimeWarpRestoreLayout.frame(for: window, displays: displays, usable: usable))
       }
       TimeWarpAXWindow.raise(element)
       await activate(element)

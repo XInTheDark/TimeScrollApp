@@ -20,6 +20,8 @@ struct SearchCriteria: Equatable, Sendable {
   var appBundleIds: [String]?
   var captureKinds: [CaptureKind]?
   var audioSourceKinds: [AudioSourceKind]?
+  /// The displays to keep to, when the history has several.
+  var displayKeys: [String]?
   var startMs: Int64?
   var endMs: Int64?
   var fuzziness = SettingsStore.Fuzziness.low
@@ -34,7 +36,8 @@ struct SearchCriteria: Equatable, Sendable {
   var effectiveSort: Sort { trimmed.isEmpty ? .newest : sort }
 
   var isFiltered: Bool {
-    appBundleIds != nil || captureKinds != nil || audioSourceKinds != nil || startMs != nil || endMs != nil
+    appBundleIds != nil || captureKinds != nil || audioSourceKinds != nil || displayKeys != nil
+      || startMs != nil || endMs != nil
   }
 
   /// Pages, files and windows come from screen activity, not audio.
@@ -47,6 +50,7 @@ struct SearchCriteria: Equatable, Sendable {
     copy.appBundleIds = nil
     copy.captureKinds = nil
     copy.audioSourceKinds = nil
+    copy.displayKeys = nil
     copy.startMs = nil
     copy.endMs = nil
     return copy

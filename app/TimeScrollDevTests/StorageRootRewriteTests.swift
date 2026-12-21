@@ -30,8 +30,40 @@ struct StorageRootRewriteTests {
     StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)
     StorageRootRewrite.record(oldRoot: "/b", newRoot: "/c", defaults: d)
     var applied: [StorageRootRewrite.Move] = []
-    #expect(StorageRootRewrite.applyPending(defaults: d) { applied.append($0) })
+    #expect(StorageRootRewrite.applyPending(defaults: d, currentRoot: { "/c" }) { applied.append($0) })
     #expect(applied.map(\.newRoot) == ["/b", "/c"])
+    #expect(StorageRootRewrite.pending(defaults: d).isEmpty)
+  }
+
+  /// The app was killed mid-move: the root is still the old one, and the data never arrived.
+  @Test func aMoveThatNeverFinishedIsNotApplied() {
+    let d = defaults()
+    StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)
+    var applied: [StorageRootRewrite.Move] = []
+    #expect(StorageRootRewrite.applyPending(defaults: d, currentRoot: { "/a" }) { applied.append($0) })
+    #expect(applied.isEmpty)
+    #expect(StorageRootRewrite.pending(defaults: d) == [.init(oldRoot: "/a", newRoot: "/b")])
+  }
+
+  /// A later move to another folder must not be pre-empted by the unfinished one.
+  @Test func anUnfinishedMoveDoesNotRedirectALaterOne() {
+    let d = defaults()
+    StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)
+    StorageRootRewrite.record(oldRoot: "/a", newRoot: "/x", defaults: d)
+    var applied: [StorageRootRewrite.Move] = []
+    #expect(StorageRootRewrite.applyPending(defaults: d, currentRoot: { "/x" }) { applied.append($0) })
+    #expect(applied == [.init(oldRoot: "/a", newRoot: "/x")])
+    #expect(StorageRootRewrite.pending(defaults: d) == [.init(oldRoot: "/a", newRoot: "/b")])
+  }
+
+  /// Done again and finished, the same move applies; the leftover record for it is harmless.
+  @Test func finishingTheSameMoveLaterAppliesIt() {
+    let d = defaults()
+    StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)
+    StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)
+    var applied = 0
+    #expect(StorageRootRewrite.applyPending(defaults: d, currentRoot: { "/b/" }) { _ in applied += 1 })
+    #expect(applied == 2)
     #expect(StorageRootRewrite.pending(defaults: d).isEmpty)
   }
 
@@ -40,7 +72,7 @@ struct StorageRootRewriteTests {
     StorageRootRewrite.record(oldRoot: "/a", newRoot: "/b", defaults: d)
     StorageRootRewrite.record(oldRoot: "/b", newRoot: "/c", defaults: d)
     var calls = 0
-    let ok = StorageRootRewrite.applyPending(defaults: d) { move in
+    let ok = StorageRootRewrite.applyPending(defaults: d, currentRoot: { "/c" }) { move in
       calls += 1
       if move.newRoot == "/c" { throw NSError(domain: "test", code: 1) }
     }

@@ -18,7 +18,7 @@ enum HEVCFrameExtractor {
 
     private static func loadImage(forPath path: URL, startedAtMs: Int64, format: String, maxPixel: CGFloat?) -> NSImage? {
         guard format.lowercased() == "hevc" else { return nil }
-        let start = startFromSegmentURL(path) ?? startedAtMs
+        let start = segmentStart(nameStart: startFromSegmentURL(path), frameMs: startedAtMs)
         let offset = max(0, startedAtMs - start)
         let ext = path.pathExtension.lowercased()
         if ext == "mov" {
@@ -83,6 +83,20 @@ enum HEVCFrameExtractor {
             step += 100
         }
         return nil
+    }
+
+    /// Segments are one minute long and start on the minute.
+    static let segmentDurationMs: Int64 = 60_000
+
+    /// When the segment holding the frame at `frameMs` starts. The file name says so in the
+    /// local time of the day it was recorded, which reads back wrong once the Mac's time zone has
+    /// changed, and twice a year names two different hours alike. A start read from the name is
+    /// used only when the frame falls inside the minute it gives; otherwise the start is the
+    /// minute the frame is in, which is where the recorder put it.
+    static func segmentStart(nameStart: Int64?, frameMs: Int64) -> Int64 {
+        guard let nameStart else { return frameMs }
+        if (0..<segmentDurationMs).contains(frameMs - nameStart) { return nameStart }
+        return (frameMs / segmentDurationMs) * segmentDurationMs
     }
 
     static func startFromSegmentURL(_ url: URL) -> Int64? {

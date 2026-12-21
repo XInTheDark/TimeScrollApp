@@ -18,7 +18,7 @@ struct SearchSessionsSection: View {
           }
           .labelsHidden()
           .pickerStyle(.segmented)
-          .frame(maxWidth: 280)
+          .fixedSize()
         }
 
         Text(sensitivityDescription)

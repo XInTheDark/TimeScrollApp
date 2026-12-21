@@ -11,6 +11,7 @@ enum MCPPlacesAnnotator {
     -> MCPBridge.SearchRow {
     var result = MCPBridge.SearchRow(time: row.timeISO8601, app: row.app, ocrText: row.ocrText, imageJPEG: row.imageJPEG)
     result.link = TimeScrollLink.moment(row.startedAtMs)
+    result.display = row.display
     guard include, let app = row.appBundleId, let record = front(row.startedAtMs, app) else { return result }
     result.place = place(kind: record.kind, value: record.value, title: record.title)
     return result

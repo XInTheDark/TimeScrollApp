@@ -9,6 +9,8 @@ final class TimelapseExportModel: ObservableObject {
   @Published private(set) var progress = 0.0
   @Published private(set) var message: String?
   @Published private(set) var exportedURL: URL?
+  @Published private(set) var availableDisplays: [(display: DisplayInfo, count: Int)] = []
+  private var displayRefreshToken: Int = 0
   private var task: Task<Void, Never>?
   private var worker: Task<TimelapseExportResult, Error>?
 
@@ -59,4 +61,40 @@ final class TimelapseExportModel: ObservableObject {
   }
 
   func cancel() { worker?.cancel() }
+
+  func refreshDisplays() {
+    let startMs = options.startMs
+    let endMs = options.endMs
+    guard endMs > startMs else {
+      availableDisplays = []
+      options.displaySelection = .allUnfiltered
+      return
+    }
+    displayRefreshToken &+= 1
+    let token = displayRefreshToken
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let found = (try? DB.shared.displaysInRange(fromMs: startMs, toMs: endMs)) ?? []
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.displayRefreshToken == token else { return }
+        self.availableDisplays = found
+        if found.count <= 1 {
+          self.options.displaySelection = .allUnfiltered
+        } else {
+          let keys = Set(found.map(\.display.key))
+          switch self.options.displaySelection {
+          case .single(let key) where keys.contains(key):
+            break
+          case .sideBySide:
+            break
+          default:
+            let preferred = found.first(where: { $0.display.isMain })
+              ?? found.max(by: { $0.count < $1.count })
+            if let preferred {
+              self.options.displaySelection = .single(preferred.display.key)
+            }
+          }
+        }
+      }
+    }
+  }
 }

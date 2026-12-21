@@ -5,6 +5,7 @@ struct SearchResultListRow: View {
   let row: SearchRow
   let matcher: SearchTermMatcher
   let isSelected: Bool
+  var displayLabel: String? = nil
   let onSelect: () -> Void
   let onOpen: () -> Void
 
@@ -54,6 +55,10 @@ struct SearchResultListRow: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .lineLimit(1)
+        .layoutPriority(1)
+      if let displayLabel {
+        SearchDisplayBadge(label: displayLabel)
+      }
     }
   }
 

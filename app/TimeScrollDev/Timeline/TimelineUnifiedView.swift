@@ -46,6 +46,7 @@ struct TimelineUnifiedView: View {
         + (model.selectedAppBundleIds.isEmpty ? 0 : 1)
         + (model.selectedCaptureKinds.isEmpty ? 0 : 1)
         + (model.selectedAudioSourceKinds.isEmpty ? 0 : 1)
+        + (model.selectedDisplayKeys.isEmpty ? 0 : 1)
     }
 
     var visibleTimelineCaptureKinds: Set<CaptureKind> {
@@ -169,6 +170,13 @@ struct TimelineUnifiedView: View {
         .onChange(of: model.query) { _, newVal in
             if query != newVal { query = newVal }
         }
+        .onChange(of: showFilters) { _, open in
+            guard !open, !showingResults else { return }
+            // Only the filters: text still being typed is applied by searching, and a window
+            // opened on a moment stays where it is unless a filter really changed.
+            applyFilterDates()
+            if model.hasUnappliedFilters { model.load() }
+        }
         .onChange(of: showScreenTimelineStrips) { _, _ in
             ensureSelectionMatchesVisibleTimelineTracks()
         }
@@ -189,6 +197,10 @@ struct TimelineUnifiedView: View {
             model.openSnapshot(id: snapshot.id, anchorStartedAtMs: snapshot.startedAtMs)
         }
         .onReceive(NotificationCenter.default.publisher(for: TimeWarpSettings.warpPointsChangedNotification)) { _ in refreshWarpPoints() }
+        // Loaded rows still carry the display key their history had before it was adopted.
+        .onReceive(NotificationCenter.default.publisher(for: DB.displayKeysAdoptedNotification)) { note in
+            model.reloadForChangedDisplayKeys(DB.adoptedDisplayKeys(in: note))
+        }
         .onChange(of: showTimelineSessions) { _, _ in refreshSessions() }
         .onChange(of: settings.sessionSensitivity) { _, _ in refreshSessions() }
         .onChange(of: vault.isUnlocked) { _, _ in
@@ -228,6 +240,10 @@ struct TimelineUnifiedView: View {
 
     func applyFilters() {
         model.query = query
+        applyFilterDates()
+    }
+
+    private func applyFilterDates() {
         model.startMs = startDate.map { Int64($0.timeIntervalSince1970 * 1000) }
         model.endMs = endDate.map { Int64($0.timeIntervalSince1970 * 1000) }
     }

@@ -182,7 +182,7 @@ struct OnboardingView: View {
 
             OptionCard(
                 icon: "doc.text.viewfinder",
-                title: "Legacy Mode",
+                title: "OCR Mode",
                 description: "Uses OCR to extract text from screenshots. Works with all apps and content, but uses more energy.",
                 isSelected: !useDirectMode
             )
@@ -422,11 +422,11 @@ struct OnboardingView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canContinue)
             } else if permissionsMissing {
+                // Not the Return default: it restarts the app, which a stray key press should not.
                 Button("I've Granted Permissions") {
                     relaunchToPickUpPermissions()
                 }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
                 .help("Restarts TimeScroll so it detects the new permissions.")
             } else {
                 Button("Start TimeScroll") {

@@ -37,7 +37,9 @@ extension FrameOutput {
         hash64: UInt64,
         grid: LumaGridSignature?,
         appBundleId: String?,
-        appName: String?
+        appName: String?,
+        frontAppBundleId: String? = nil,
+        frontAppName: String? = nil
     ) throws -> PersistOutcome {
         let unlocked = VaultKeys.shared.isUnlocked
         if vaultOn && !unlocked && !allowWhileLocked {
@@ -72,7 +74,11 @@ extension FrameOutput {
                     hash64: Int64(bitPattern: hash64),
                     ocrText: extracted.text,
                     ocrBoxes: extracted.boxes,
-                    thumbPath: thumb
+                    thumbPath: thumb,
+                    displayKey: displayInfo?.key,
+                    displayInfo: displayInfo,
+                    frontAppBundleId: frontAppBundleId,
+                    frontAppName: frontAppName
                 )
                 return .queuedWhileLocked
             } else {
@@ -108,7 +114,11 @@ extension FrameOutput {
                     hash64: Int64(bitPattern: hash64),
                     ocrText: extracted.text,
                     ocrBoxes: extracted.boxes,
-                    thumbPath: nil
+                    thumbPath: nil,
+                    displayKey: displayInfo?.key,
+                    displayInfo: displayInfo,
+                    frontAppBundleId: frontAppBundleId,
+                    frontAppName: frontAppName
                 )
                 return .queuedWhileLocked
             } else if vaultOn {

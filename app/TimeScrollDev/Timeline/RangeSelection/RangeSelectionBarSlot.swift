@@ -36,9 +36,22 @@ struct RangeSelectionBarSlot: View {
   }
 
   private func confirmAndDelete() {
-    guard let range = selection.range, let filter = timeline.shownRows(in: range),
-          let count = actions.count, !count.isEmpty, !actions.isDeleting else {
-      NSSound.beep()
+    // The Delete key gets here when the bar's button is disabled, so each case says why.
+    guard !actions.isDeleting else { return }
+    guard let range = selection.range else {
+      ActionFailureAlert.show("Nothing is selected", detail: "Choose a range first.")
+      return
+    }
+    guard timeline.hasDeletableRows, let filter = timeline.shownRows(in: range) else {
+      ActionFailureAlert.show("This range can’t be deleted", detail: "Clear your search to delete a range.")
+      return
+    }
+    guard let count = actions.count else {
+      ActionFailureAlert.show("Still counting what’s in this range", detail: "Try again in a moment.")
+      return
+    }
+    guard !count.isEmpty else {
+      ActionFailureAlert.show("There is nothing to delete in this range")
       return
     }
     var details = "From \(TimelineRangeFormat.period(range)). This permanently deletes them from disk, along with any summaries that cover this time."

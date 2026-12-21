@@ -414,6 +414,7 @@ extension DB {
                               endMs: Int64? = nil,
                               captureKinds: [CaptureKind]? = nil,
                               audioSourceKinds: [AudioSourceKind]? = nil,
+                              displayKeys: [String]? = nil,
                               limit: Int = 2000,
                               offset: Int = 0,
                               requireDim: Int,
@@ -421,7 +422,7 @@ extension DB {
                               requireModel: String) throws -> [EmbeddingCandidate] {
         try onReadQueueSync { db in
             var sql = """
-            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, e.vec, e.dim
+            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key, e.vec, e.dim
             FROM ts_embedding e
             JOIN ts_snapshot s ON s.id = e.snapshot_id
             LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id
@@ -436,7 +437,8 @@ extension DB {
             appendCaptureFilterSQL(to: &sql,
                                    alias: "s",
                                    captureKinds: captureKinds,
-                                   audioSourceKinds: audioSourceKinds)
+                                   audioSourceKinds: audioSourceKinds,
+                                   displayKeys: displayKeys)
             sql += " ORDER BY s.started_at_ms DESC LIMIT ? OFFSET ?;"
             var stmt: OpaquePointer?
             defer { sqlite3_finalize(stmt) }
@@ -451,15 +453,16 @@ extension DB {
             bindCaptureFilters(stmt: stmt,
                                index: &idx,
                                captureKinds: captureKinds,
-                               audioSourceKinds: audioSourceKinds)
+                               audioSourceKinds: audioSourceKinds,
+                               displayKeys: displayKeys)
             sqlite3_bind_int(stmt, idx, Int32(limit)); idx += 1
             sqlite3_bind_int(stmt, idx, Int32(offset))
             var rows: [EmbeddingCandidate] = []
             while sqlite3_step(stmt) == SQLITE_ROW {
                 guard let row = makeSearchRowUnified(from: stmt) else { continue }
-                let blobPtr = sqlite3_column_blob(stmt, 11)
-                let blobLen = Int(sqlite3_column_bytes(stmt, 11))
-                let dim = Int(sqlite3_column_int(stmt, 12))
+                let blobPtr = sqlite3_column_blob(stmt, 12)
+                let blobLen = Int(sqlite3_column_bytes(stmt, 12))
+                let dim = Int(sqlite3_column_int(stmt, 13))
                 var vector: [Float] = []
                 if let ptr = blobPtr, blobLen >= dim * MemoryLayout<Float>.size {
                     let count = blobLen / MemoryLayout<Float>.size
@@ -479,7 +482,7 @@ extension DB {
         return try onReadQueueSync { db in
             let placeholders = Array(repeating: "?", count: snapshotIds.count).joined(separator: ",")
             let sql = """
-            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, e.vec, e.dim
+            SELECT s.id, s.started_at_ms, s.ended_at_ms, s.path, s.app_bundle_id, s.app_name, s.thumb_path, s.capture_kind, s.source_kind, s.audio_asset_id, a.duration_ms, s.display_key, e.vec, e.dim
             FROM ts_embedding e
             JOIN ts_snapshot s ON s.id = e.snapshot_id
             LEFT JOIN ts_audio_asset a ON a.id = s.audio_asset_id
@@ -500,9 +503,9 @@ extension DB {
             var rows: [EmbeddingCandidate] = []
             while sqlite3_step(stmt) == SQLITE_ROW {
                 guard let row = makeSearchRowUnified(from: stmt) else { continue }
-                let blobPtr = sqlite3_column_blob(stmt, 11)
-                let blobLen = Int(sqlite3_column_bytes(stmt, 11))
-                let dim = Int(sqlite3_column_int(stmt, 12))
+                let blobPtr = sqlite3_column_blob(stmt, 12)
+                let blobLen = Int(sqlite3_column_bytes(stmt, 12))
+                let dim = Int(sqlite3_column_int(stmt, 13))
                 var vector: [Float] = []
                 if let ptr = blobPtr, blobLen >= dim * MemoryLayout<Float>.size {
                     let count = blobLen / MemoryLayout<Float>.size

@@ -17,9 +17,8 @@ struct TimelineBarContainer: NSViewRepresentable {
     var selectedSearchRow: String? = nil
     var onSearchMark: ((TimelineSearchMarks.Mark) -> Void)? = nil
     var rangeSelection: TimelineRangeSelection? = nil
-    let onJump: (Int64, CaptureKind?) -> Void
-    let onHover: (Int64) -> Void
-    let onHoverExit: () -> Void
+    var onFocusDisplay: ((String) -> Void)? = nil
+    let onJump: (Int64, CaptureKind?, String?) -> Void
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = TimelineBarScrollView()
@@ -37,11 +36,11 @@ struct TimelineBarContainer: NSViewRepresentable {
         doc.setWarpPoints(warpPoints, revision: warpPointsRevision, shown: showsWarpPoints)
         doc.setSearchMarks(searchMarks, revision: searchMarksRevision, selectedRow: selectedSearchRow)
         doc.onSearchMark = onSearchMark
+        doc.onFocusDisplay = onFocusDisplay
         doc.rangeSelection = rangeSelection
         doc.refreshLayout()
         doc.onJump = onJump
-        doc.onHover = onHover
-        doc.onHoverExit = onHoverExit
+        doc.onFocusDisplay = onFocusDisplay
         doc.setFrameSize(NSSize(width: max(600, doc.requiredContentWidth()), height: timelineContentHeight(for: scroll.bounds.height)))
         scroll.documentView = doc
         context.coordinator.observeScrolling(of: scroll, model: model)
@@ -60,6 +59,7 @@ struct TimelineBarContainer: NSViewRepresentable {
         doc.setWarpPoints(warpPoints, revision: warpPointsRevision, shown: showsWarpPoints)
         doc.setSearchMarks(searchMarks, revision: searchMarksRevision, selectedRow: selectedSearchRow)
         doc.onSearchMark = onSearchMark
+        doc.onFocusDisplay = onFocusDisplay
         doc.rangeSelection = rangeSelection
         doc.refreshLayout()
         let contentWidth = max(scroll.bounds.width, doc.requiredContentWidth())

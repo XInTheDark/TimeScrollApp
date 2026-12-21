@@ -24,7 +24,10 @@ extension DB {
         textRefId: Int64? = nil,
         captureKind: CaptureKind = .screen,
         sourceKind: AudioSourceKind? = nil,
-        audioAssetId: Int64? = nil
+        audioAssetId: Int64? = nil,
+        displayKey: String? = nil,
+        frontAppBundleId: String? = nil,
+        frontAppName: String? = nil
     ) throws -> Int64 {
         try withWriteSavepoint {
         try openIfNeeded()
@@ -32,8 +35,8 @@ extension DB {
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
         let sql = """
-        INSERT INTO ts_snapshot(started_at_ms, ended_at_ms, path, app_bundle_id, app_name, bytes, width, height, format, hash64, thumb_path, text_ref_id, capture_kind, source_kind, audio_asset_id)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        INSERT INTO ts_snapshot(started_at_ms, ended_at_ms, path, app_bundle_id, app_name, bytes, width, height, format, hash64, thumb_path, text_ref_id, capture_kind, source_kind, audio_asset_id, display_key, front_app_bundle_id, front_app_name)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) != SQLITE_OK {
             throw NSError(domain: "TS.DB", code: 4)
@@ -53,6 +56,9 @@ extension DB {
         sqlite3_bind_text(stmt, 13, captureKind.rawValue, -1, SQLITE_TRANSIENT)
         if let sourceKind { sqlite3_bind_text(stmt, 14, sourceKind.rawValue, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, 14) }
         if let audioAssetId { sqlite3_bind_int64(stmt, 15, audioAssetId) } else { sqlite3_bind_null(stmt, 15) }
+        if let displayKey { sqlite3_bind_text(stmt, 16, displayKey, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, 16) }
+        if let frontAppBundleId { sqlite3_bind_text(stmt, 17, frontAppBundleId, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, 17) }
+        if let frontAppName { sqlite3_bind_text(stmt, 18, frontAppName, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(stmt, 18) }
         if sqlite3_step(stmt) != SQLITE_DONE { throw NSError(domain: "TS.DB", code: 5) }
         let rowId = sqlite3_last_insert_rowid(db)
 

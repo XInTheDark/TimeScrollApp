@@ -8,6 +8,7 @@ struct SnapshotStageView: View {
     let menuActions: TimelineMenuActions
 
     @State private var rects: [CGRect] = []
+    @State private var multiDisplayRects: [String: [CGRect]] = [:]
     @State private var localQuery: String = ""
     @State private var isFinding = false
     @State private var nsImage: NSImage? = nil
@@ -27,10 +28,26 @@ struct SnapshotStageView: View {
     @State private var showAudioTranscript = false
 
     var body: some View {
+        let activeFrames = model.activeDisplayFrames
+        let showingMultiDisplay = model.isAllDisplaysMode && activeFrames.count > 1
+
         ZStack { // center-aligned content by default
             if let sel = model.selected {
                 let _ = sel.path // silence unused warning after refactor
-                if let image = nsImage {
+                if showingMultiDisplay {
+                    MultiDisplayStageView(
+                        frames: activeFrames,
+                        highlightRectsByKey: multiDisplayRects,
+                        tileActions: MultiDisplayTileActions(
+                            copyImage: { meta, img in copyMetaImage(meta, loadedImage: img) },
+                            copyText: { meta in SnapshotActions.copyText(snapshotId: meta.id) },
+                            save: { meta, img in saveMetaImage(meta, loadedImage: img) },
+                            reveal: { meta in SnapshotActions.revealInFinder(URL(fileURLWithPath: meta.path)) },
+                            delete: { meta in confirmAndDelete(meta) }
+                        ),
+                        onFocusDisplay: { key in model.selectDisplay(key) }
+                    )
+                } else if let image = nsImage {
                     ZoomableImageView(image: image, rects: rects)
                         .id(model.selected?.id) // ensure NSViewRepresentable refreshes on selection change
                         .transition(.opacity)
@@ -56,10 +73,22 @@ struct SnapshotStageView: View {
                 Text("No snapshots").foregroundColor(.secondary)
             }
 
+            if activeFrames.count > 1 {
+                // Names when they fit the stage, numbers alone when they don't.
+                ViewThatFits(in: .horizontal) {
+                    displaySwitcher(activeFrames, compact: false)
+                    displaySwitcher(activeFrames, compact: true)
+                }
+                .padding(.top, 12)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+
             if model.selected != nil {
                 CenterOverlay(model: model,
                               findQuery: $localQuery,
                               isFinding: $isFinding,
+                              isAllDisplaysMode: showingMultiDisplay,
                               actions: SnapshotToolbarActions(copyImage: copyCurrent, copyText: copyCurrentText,
                                                               save: saveCurrent, reveal: revealCurrent,
                                                               delete: confirmAndDeleteCurrent),
@@ -69,7 +98,7 @@ struct SnapshotStageView: View {
 
             // Debug overlay (top-left), visible only when Debug Mode is ON
             if SettingsStore.shared.debugMode, let s = model.selected {
-                DebugOverlay(meta: s)
+                DebugOverlay(meta: s, displayLabel: model.displayLabel(for: s.displayKey))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(8)
             }
@@ -79,6 +108,9 @@ struct SnapshotStageView: View {
             refreshRects()
         }
         .onChange(of: localQuery) {
+            refreshRects()
+        }
+        .onChange(of: model.isAllDisplaysMode) { _, _ in
             refreshRects()
         }
         .onAppear { handleSelectionChange() }
@@ -126,9 +158,18 @@ struct SnapshotStageView: View {
         }
     }
 
+    private func displaySwitcher(_ frames: [ResolvedDisplayFrame], compact: Bool) -> some View {
+        DisplaySwitcherPill(frames: frames,
+                            mode: model.displayViewMode,
+                            compact: compact,
+                            onSelectDisplay: { model.selectDisplay($0) },
+                            onSelectAll: { model.setAllDisplaysMode(true) })
+    }
+
     private func handleSelectionChange() {
         loadSelectedIfNeeded()
         rects = []
+        multiDisplayRects = [:]
         refreshRects()
         refreshActiveAudio()
     }
@@ -228,159 +269,54 @@ struct SnapshotStageView: View {
         let token = rectRefreshToken
 
         let settings = SettingsStore.shared
-        guard settings.showHighlights else { rects = []; return }
-        guard let s = model.selected else { rects = []; return }
+        guard settings.showHighlights else { rects = []; multiDisplayRects = [:]; return }
+        guard let s = model.selected else { rects = []; multiDisplayRects = [:]; return }
         // Local query overrides global when present
         let effective = localQuery.isEmpty ? globalQuery : localQuery
         let q = effective.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty { rects = []; return }
+        if q.isEmpty { rects = []; multiDisplayRects = [:]; return }
         let snapshotId = s.id
         let fuzz = settings.fuzziness
         let intelligent = settings.intelligentAccuracy
+        let activeFrames = model.activeDisplayFrames
+        let computeMultiDisplay = model.isAllDisplaysMode && activeFrames.count > 1
+        let targets: [(key: String, id: Int64)] = computeMultiDisplay
+            ? activeFrames.map { ($0.display.key, $0.meta.id) }
+            : []
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let parts = SearchQueryParser.parse(q).parts
-            guard !parts.isEmpty else {
+            if computeMultiDisplay {
+                var byKey: [String: [CGRect]] = [:]
+                for target in targets {
+                    let matched = SnapshotHighlightMatcher.matchingRects(
+                        for: target.id,
+                        query: q,
+                        fuzziness: fuzz,
+                        intelligentAccuracy: intelligent
+                    )
+                    if !matched.isEmpty {
+                        byKey[target.key] = matched
+                    }
+                }
+                let selectedRects = s.displayKey.flatMap { byKey[$0] } ?? []
                 DispatchQueue.main.async {
                     guard token == self.rectRefreshToken else { return }
-                    self.rects = []
+                    self.multiDisplayRects = byKey
+                    self.rects = selectedRects
                 }
                 return
             }
 
-            // Improved matching: fetch candidate boxes by contains, then filter by word boundaries
-            // and length-aware fuzziness to avoid false positives like 'on' in 'button'.
-            func normalize(_ s: String) -> String {
-                s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            }
-            let tokenNorms = parts.map { normalize($0.text) }.filter { !$0.isEmpty }
-
-            func splitWords(_ s: String) -> [String] {
-                let scalars = Array(s.unicodeScalars)
-                var words: [String] = []
-                var current = ""
-                for u in scalars {
-                    if CharacterSet.alphanumerics.contains(u) {
-                        current.unicodeScalars.append(u)
-                    } else if !current.isEmpty {
-                        words.append(current)
-                        current = ""
-                    }
-                }
-                if !current.isEmpty { words.append(current) }
-                return words
-            }
-
-            func editDistanceLE(_ a: String, _ b: String, max d: Int) -> Bool {
-                if a == b { return true }
-                let na = a.count, nb = b.count
-                if abs(na - nb) > d { return false }
-                // Optimized for small d (1-2). Use two rows.
-                var prev = Array(0...nb)
-                var cur = Array(repeating: 0, count: nb + 1)
-                let xArr = Array(a)
-                let yArr = Array(b)
-                for i in 1...na {
-                    cur[0] = i
-                    let ac = xArr[i-1]
-                    var rowMin = cur[0]
-                    for j in 1...nb {
-                        let cost = (ac == yArr[j-1]) ? 0 : 1
-                        cur[j] = min(
-                            prev[j] + 1,
-                            cur[j-1] + 1,
-                            prev[j-1] + cost
-                        )
-                        if cur[j] < rowMin { rowMin = cur[j] }
-                    }
-                    if rowMin > d { return false }
-                    swap(&prev, &cur)
-                }
-                return prev[nb] <= d
-            }
-
-            func matches(token t: String, inText boxText: String) -> Bool {
-                let tn = t.count
-                if tn == 0 { return false }
-                let words = splitWords(boxText)
-                if words.isEmpty { return false }
-                let minPrefixLen: (Int) -> Int = { n in
-                    switch fuzz {
-                    case .off:
-                        return n
-                    case .low:
-                        return n <= 5 ? n : max(3, n - 1)
-                    case .medium:
-                        return max(3, Int(ceil(Double(n) * 0.70)))
-                    case .high:
-                        return max(3, Int(ceil(Double(n) * 0.60)))
-                    }
-                }
-                let maxEdits: Int = {
-                    switch fuzz {
-                    case .off: return 0
-                    case .low: return tn >= 6 ? 1 : 0
-                    case .medium: return 1
-                    case .high: return tn >= 8 ? 2 : 1
-                    }
-                }()
-                for w in words {
-                    let wn = w.count
-                    if tn <= 2 {
-                        if w == t { return true }
-                        continue
-                    }
-                    switch fuzz {
-                    case .off:
-                        if w == t { return true }
-                    case .low:
-                        if w == t { return true }
-                        if wn >= tn, w.hasPrefix(t) { return true }
-                        if maxEdits > 0, editDistanceLE(t, w, max: maxEdits) { return true }
-                    case .medium, .high:
-                        let p = minPrefixLen(tn)
-                        let pref = String(t.prefix(p))
-                        if wn >= p, w.hasPrefix(pref) { return true }
-                        if maxEdits > 0, editDistanceLE(t, w, max: maxEdits) { return true }
-                    }
-                }
-                return false
-            }
-
-            var all: [CGRect] = []
-            if let rows = try? DB.shared.boxesWithText(for: snapshotId, matchingContains: nil) {
-                for row in rows {
-                    let textNorm = normalize(row.text)
-                    for t in tokenNorms {
-                        // Expand variants when intelligent accuracy is enabled; otherwise test the base token only
-                        let variants = intelligent ? OCRConfusion.expand(t) : [t]
-                        var ok = false
-                        for v in variants {
-                            if matches(token: v, inText: textNorm) {
-                                ok = true
-                                break
-                            }
-                        }
-                        if ok {
-                            all.append(row.rect)
-                            break
-                        }
-                    }
-                }
-            }
-
-            // Deduplicate approximately (by rounding to 1e-3)
-            var seen = Set<String>()
-            let filtered = all.filter { r in
-                let key = String(format: "%.3f_%.3f_%.3f_%.3f", r.origin.x, r.origin.y, r.size.width, r.size.height)
-                if seen.contains(key) { return false }
-                seen.insert(key)
-                return true
-            }
-
+            let filtered = SnapshotHighlightMatcher.matchingRects(
+                for: snapshotId,
+                query: q,
+                fuzziness: fuzz,
+                intelligentAccuracy: intelligent
+            )
             DispatchQueue.main.async {
                 guard token == self.rectRefreshToken else { return }
                 self.rects = filtered
+                self.multiDisplayRects = [:]
             }
         }
     }
@@ -470,7 +406,12 @@ struct SnapshotStageView: View {
     }
 
     private func copyCurrent() {
-        if let p = model.selected?.path { SnapshotActions.copyImage(at: URL(fileURLWithPath: p), fallbackImage: nsImage) }
+        // While the next frame loads, the one still shown is the previous snapshot's.
+        if let meta = model.selected { copyMetaImage(meta, loadedImage: isLoading ? nil : nsImage) }
+    }
+    private func copyMetaImage(_ meta: SnapshotMeta, loadedImage: NSImage?) {
+        let img = loadedImage ?? SnapshotFrameImage.load(path: meta.path, startedAtMs: meta.startedAtMs)
+        SnapshotActions.copyImage(at: URL(fileURLWithPath: meta.path), fallbackImage: img)
     }
     private func copyCurrentText() {
         if let id = model.selected?.id { SnapshotActions.copyText(snapshotId: id) }
@@ -482,9 +423,19 @@ struct SnapshotStageView: View {
         }
         SnapshotImageSavePanel.save(image: image, sourceURL: URL(fileURLWithPath: selected.path))
     }
+    private func saveMetaImage(_ meta: SnapshotMeta, loadedImage: NSImage?) {
+        guard let image = loadedImage ?? SnapshotFrameImage.load(path: meta.path, startedAtMs: meta.startedAtMs) else {
+            ActionFailureAlert.show(SnapshotActions.imageUnavailable)
+            return
+        }
+        SnapshotImageSavePanel.save(image: image, sourceURL: URL(fileURLWithPath: meta.path))
+    }
     private func revealCurrent() { if let p = model.selected?.path { SnapshotActions.revealInFinder(URL(fileURLWithPath: p)) } }
     private func confirmAndDeleteCurrent() {
         guard let meta = model.selected else { return }
+        confirmAndDelete(meta)
+    }
+    private func confirmAndDelete(_ meta: SnapshotMeta) {
         ConfirmationAlert.askToDeleteSnapshot { model.deleteSnapshot(id: meta.id) }
     }
 }
@@ -492,6 +443,7 @@ struct SnapshotStageView: View {
 // MARK: - Debug Overlay
 private struct DebugOverlay: View {
     let meta: SnapshotMeta
+    var displayLabel: String? = nil
 
     private func fmtDate(_ ms: Int64, pattern: String) -> String {
         let d = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
@@ -524,6 +476,10 @@ private struct DebugOverlay: View {
             r.append("id: \(meta.id)")
             r.append("time: \(fmtDate(meta.startedAtMs, pattern: "HH:mm:ss.SSS")) (\(meta.startedAtMs))")
             if let app = meta.appName { r.append("app: \(app)") }
+            if let key = meta.displayKey {
+                let label = displayLabel.map { "\($0) (\(key))" } ?? key
+                r.append("display: \(label)")
+            }
             r.append("path: \(url.lastPathComponent)")
             if isVideo {
                 r.append("format: hevc (video)")
@@ -563,6 +519,7 @@ private struct CenterOverlay: View {
     @ObservedObject var model: TimelineModel
     @Binding var findQuery: String
     @Binding var isFinding: Bool
+    var isAllDisplaysMode: Bool = false
     let actions: SnapshotToolbarActions
     var audioPlayback: AudioPlaybackController?
     var onShowTranscript: (() -> Void)?
@@ -574,7 +531,11 @@ private struct CenterOverlay: View {
             let offset = SnapshotToolbarPlacement.clamped(offset: CGSize(width: model.overlayOffsetX, height: model.overlayOffsetY),
                                                           toolbar: toolbarSize, in: geo.size)
             HStack(spacing: 10) {
-                SnapshotToolbar(model: model, findQuery: $findQuery, isFinding: $isFinding, actions: actions)
+                SnapshotToolbar(model: model,
+                                findQuery: $findQuery,
+                                isFinding: $isFinding,
+                                actions: actions,
+                                isAllDisplaysMode: isAllDisplaysMode)
 
                 if let audioPlayback, let onShowTranscript {
                     SnapshotAudioControls(playback: audioPlayback, onShowTranscript: onShowTranscript)

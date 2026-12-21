@@ -19,6 +19,10 @@ final class IngestQueue: @unchecked Sendable {
         let ocrText: String
         let ocrBoxes: [OCRLine]
         let thumbPath: String?
+        let displayKey: String?
+        let displayInfo: DisplayInfo?
+        let frontAppBundleId: String?
+        let frontAppName: String?
     }
 
     /// Draining runs here, never on the main thread: a long locked period can leave thousands of
@@ -48,9 +52,13 @@ final class IngestQueue: @unchecked Sendable {
                  hash64: Int64,
                  ocrText: String,
                  ocrBoxes: [OCRLine],
-                 thumbPath: String?) throws {
+                 thumbPath: String?,
+                 displayKey: String? = nil,
+                 displayInfo: DisplayInfo? = nil,
+                 frontAppBundleId: String? = nil,
+                 frontAppName: String? = nil) throws {
         ensureDir()
-        let rec = Record(snapshotPath: path.path, startedAtMs: startedAtMs, appBundleId: appBundleId, appName: appName, bytes: bytes, width: width, height: height, format: format, hash64: hash64, ocrText: ocrText, ocrBoxes: ocrBoxes, thumbPath: thumbPath)
+        let rec = Record(snapshotPath: path.path, startedAtMs: startedAtMs, appBundleId: appBundleId, appName: appName, bytes: bytes, width: width, height: height, format: format, hash64: hash64, ocrText: ocrText, ocrBoxes: ocrBoxes, thumbPath: thumbPath, displayKey: displayKey, displayInfo: displayInfo, frontAppBundleId: frontAppBundleId, frontAppName: frontAppName)
         let clear = try JSONEncoder().encode(rec)
         let data = try FileCrypter.shared.encryptData(clear, timestampMs: startedAtMs)
         try StoragePaths.withSecurityScope {
@@ -130,9 +138,10 @@ final class IngestQueue: @unchecked Sendable {
                 if try ingest(url) { stored += 1 }
                 handled += 1
             } catch {
-                // Stopped meanwhile (the vault locking closes the database): the record is fine and
-                // stays queued for the next unlock.
-                guard shouldContinue() else { break }
+                // Stopped meanwhile, or the vault locked under this drain (which clears the key and
+                // closes the database): the record is fine and stays queued for the next unlock.
+                // Only a record that fails with the vault open is set aside.
+                guard shouldContinue(), VaultKeys.shared.isUnlocked else { break }
                 if moveToFailed(url) { handled += 1 }
             }
         }
@@ -149,6 +158,11 @@ final class IngestQueue: @unchecked Sendable {
         let rec = try JSONDecoder().decode(Record.self, from: FileCrypter.shared.decryptData(blob))
         let alreadyStored = try DB.shared.snapshotExists(startedAtMs: rec.startedAtMs, path: rec.snapshotPath)
         if !alreadyStored {
+            if let displayInfo = rec.displayInfo {
+                try? DB.shared.upsertDisplay(displayInfo)
+                // Capture started while the vault was locked, so this is the first chance.
+                DB.shared.adoptLegacyDisplayKeys(for: [displayInfo])
+            }
             _ = try DB.shared.insertSnapshot(
                 startedAtMs: rec.startedAtMs,
                 path: rec.snapshotPath,
@@ -161,7 +175,10 @@ final class IngestQueue: @unchecked Sendable {
                 height: rec.height,
                 format: rec.format,
                 hash64: rec.hash64,
-                thumbPath: rec.thumbPath
+                thumbPath: rec.thumbPath,
+                displayKey: rec.displayKey ?? rec.displayInfo?.key,
+                frontAppBundleId: rec.frontAppBundleId,
+                frontAppName: rec.frontAppName
             )
             // The capture may belong to a day whose stats or summary already exist.
             try? DB.shared.invalidateSummaries(captureAtMs: rec.startedAtMs)

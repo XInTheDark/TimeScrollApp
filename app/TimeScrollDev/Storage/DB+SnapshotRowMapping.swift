@@ -17,6 +17,7 @@ struct SearchRowUnified: Hashable {
     let audioSourceKind: AudioSourceKind?
     let audioAssetId: Int64?
     let audioDurationMs: Int64?
+    let displayKey: String?
     let content: String?
 }
 
@@ -32,7 +33,8 @@ extension DB {
                      captureKind: row.captureKind,
                      audioSourceKind: row.audioSourceKind,
                      audioAssetId: row.audioAssetId,
-                     audioDurationMs: row.audioDurationMs)
+                     audioDurationMs: row.audioDurationMs,
+                     displayKey: row.displayKey)
     }
 
     func makeSearchResult(from row: SearchRowUnified, contentOverride: String? = nil) -> SearchResult {
@@ -47,7 +49,8 @@ extension DB {
                      audioSourceKind: row.audioSourceKind,
                      audioAssetId: row.audioAssetId,
                      audioDurationMs: row.audioDurationMs,
-                     content: contentOverride ?? row.content ?? "")
+                     content: contentOverride ?? row.content ?? "",
+                     displayKey: row.displayKey)
     }
 
     func makeSearchRowUnified(from stmt: OpaquePointer?, contentColumn: Int32? = nil) -> SearchRowUnified? {
@@ -75,6 +78,9 @@ extension DB {
             }
             return nil
         }()
+        let displayKey = sqlite3_column_count(stmt) > 11
+            ? sqlite3_column_text(stmt, 11).map { String(cString: $0) }
+            : nil
         let content = contentColumn.flatMap { sqlite3_column_text(stmt, $0).map { String(cString: $0) } } ?? nil
 
         return SearchRowUnified(id: id,
@@ -88,6 +94,7 @@ extension DB {
                                 audioSourceKind: audioSourceKind,
                                 audioAssetId: audioAssetId,
                                 audioDurationMs: audioDurationMs,
+                                displayKey: displayKey,
                                 content: content)
     }
 }

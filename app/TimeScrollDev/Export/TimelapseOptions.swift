@@ -19,12 +19,19 @@ struct TimelapseOptions: Sendable {
     var id: Self { self }
   }
 
+  enum DisplaySelection: Hashable, Sendable {
+    case allUnfiltered
+    case single(String)
+    case sideBySide
+  }
+
   var start: Date = Calendar.current.startOfDay(for: Date())
   var end: Date = Date()
   var quality: Quality = .original
   var timestamp: Timestamp = .topRight
   var matchRealTime = true
   var speed: Double = 60
+  var displaySelection: DisplaySelection = .allUnfiltered
   var startMs: Int64 { Int64((start.timeIntervalSince1970 * 1000).rounded()) }
   var endMs: Int64 { Int64((end.timeIntervalSince1970 * 1000).rounded()) }
 }

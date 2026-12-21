@@ -23,17 +23,19 @@ extension SearchResultsLoader {
     guard let query else {
       return service.latestMetas(limit: limit, offset: offset, appBundleIds: criteria.appBundleIds,
                                  startMs: criteria.startMs, endMs: criteria.endMs,
-                                 captureKinds: criteria.captureKinds, audioSourceKinds: criteria.audioSourceKinds)
+                                 captureKinds: criteria.captureKinds, audioSourceKinds: criteria.audioSourceKinds,
+                                 displayKeys: criteria.displayKeys)
     }
     if criteria.ranksByMeaning {
       return service.searchAIMetas(query, appBundleIds: criteria.appBundleIds, startMs: criteria.startMs,
                                    endMs: criteria.endMs, captureKinds: criteria.captureKinds,
-                                   audioSourceKinds: criteria.audioSourceKinds, limit: limit, offset: offset)
+                                   audioSourceKinds: criteria.audioSourceKinds, displayKeys: criteria.displayKeys,
+                                   limit: limit, offset: offset)
     }
     return service.searchMetas(query, fuzziness: criteria.fuzziness, intelligentAccuracy: criteria.intelligentAccuracy,
                                appBundleIds: criteria.appBundleIds, startMs: criteria.startMs, endMs: criteria.endMs,
                                captureKinds: criteria.captureKinds, audioSourceKinds: criteria.audioSourceKinds,
-                               newestFirst: criteria.sort != .oldest, limit: limit, offset: offset)
+                               displayKeys: criteria.displayKeys, newestFirst: criteria.sort != .oldest, limit: limit, offset: offset)
   }
 
   private static func texts(of metas: [SnapshotMeta]) -> [Int64: String] {
@@ -55,8 +57,17 @@ extension SearchResultsLoader {
     let query = TimeWarpSearchQuery(criteria.trimmed, appBundleIds: criteria.appBundleIds ?? [],
                                     startMs: criteria.startMs, endMs: criteria.endMs)
     guard !query.terms.isEmpty else { return [] }
-    return ((try? DB.shared.timeWarpSearch(query)) ?? []).map { hit in
-      (hit, hit.wasInFront ? SearchScreenLookup.screen(for: hit) : nil)
+    let named = ((try? DB.shared.timeWarpSearch(query)) ?? []).map { hit in
+      (hit: hit, screen: hit.wasInFront ? SearchScreenLookup.screen(for: hit) : nil)
     }
+    return onDisplays(criteria.displayKeys, named)
+  }
+
+  /// A page or window found by name is on a display only through the screen that shows it; one
+  /// never captured in front is on none, so a display filter leaves it out.
+  static func onDisplays(_ displayKeys: [String]?,
+                         _ named: [(hit: TimeWarpSearchHit, screen: SnapshotMeta?)]) -> [(hit: TimeWarpSearchHit, screen: SnapshotMeta?)] {
+    guard let displayKeys else { return named }
+    return named.filter { entry in entry.screen?.displayKey.map(displayKeys.contains) ?? false }
   }
 }

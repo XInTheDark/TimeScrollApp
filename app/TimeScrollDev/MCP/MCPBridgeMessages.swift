@@ -49,6 +49,7 @@ extension MCPBridge {
             /// requested time without seeing a change.
             let screenUnchanged: Bool
             let app: String
+            var display: String? = nil
             var place: Place? = nil
             let ocrText: String
             var imageJPEG: Data? = nil
@@ -59,6 +60,8 @@ extension MCPBridge {
         var requestedTime: String? = nil
         /// Nil when nothing was captured close enough before the requested time.
         var screen: Screen? = nil
+        /// Additional displays active at the same moment on multi-monitor setups.
+        var additionalScreens: [Screen]? = nil
         var nearestBefore: String? = nil
         var nearestAfter: String? = nil
     }

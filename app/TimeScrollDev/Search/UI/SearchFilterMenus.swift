@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// Time, App and Type, as menus that say what they are set to.
+/// Time, App, Type and (with several displays) Display, as menus that say what they are set to.
 struct SearchFilterMenus: View {
   @Binding var filters: SearchFilters
   let appCounts: [SearchAppCount]
   let showsMedia: Bool
+  /// Labels by display key; empty unless the history has more than one display.
+  var displayLabels: [String: String] = [:]
 
   @State private var picksDates = false
 
@@ -16,6 +18,8 @@ struct SearchFilterMenus: View {
         }
       appMenu
       if showsMedia { mediaMenu }
+      // Also while one is set, so a filter chosen on the timeline is never applied unseen.
+      if displayLabels.count > 1 || !filters.displayKeys.isEmpty { displayMenu }
     }
     .menuStyle(.button)
     .fixedSize()
@@ -64,6 +68,36 @@ struct SearchFilterMenus: View {
     case 0: return "Any app"
     case 1: return apps.first { filters.appBundleIds.contains($0.bundleId) }?.name ?? "1 app"
     default: return "\(filters.appBundleIds.count) apps"
+    }
+  }
+
+  private var displayMenu: some View {
+    Menu(displayTitle) {
+      Toggle("Any display", isOn: Binding(get: { filters.displayKeys.isEmpty }, set: { _ in filters.displayKeys = [] }))
+      Divider()
+      ForEach(displays, id: \.key) { display in
+        Toggle(display.label, isOn: Binding(
+          get: { filters.displayKeys.contains(display.key) },
+          set: { chosen in
+            if chosen { filters.displayKeys.insert(display.key) } else { filters.displayKeys.remove(display.key) }
+          }))
+      }
+    }
+    .tint(filters.displayKeys.isEmpty ? nil : Color.accentColor)
+  }
+
+  /// By name; a chosen display that is no longer known is listed too, so it can be unchosen.
+  private var displays: [(key: String, label: String)] {
+    let unknown = filters.displayKeys.subtracting(displayLabels.keys).map { (key: $0, label: "Unknown display") }
+    return (displayLabels.map { (key: $0.key, label: $0.value) } + unknown)
+      .sorted { $0.label != $1.label ? $0.label.localizedStandardCompare($1.label) == .orderedAscending : $0.key < $1.key }
+  }
+
+  private var displayTitle: String {
+    switch filters.displayKeys.count {
+    case 0: return "Any display"
+    case 1: return displays.first { filters.displayKeys.contains($0.key) }?.label ?? "1 display"
+    default: return "\(filters.displayKeys.count) displays"
     }
   }
 

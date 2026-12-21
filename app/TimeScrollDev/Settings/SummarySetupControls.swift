@@ -16,7 +16,7 @@ struct SummarySetupControls: View {
         }
         .labelsHidden()
         .pickerStyle(.menu)
-        .frame(maxWidth: 240)
+        .frame(maxWidth: 240, alignment: .leading)
       }
 
       if let status {

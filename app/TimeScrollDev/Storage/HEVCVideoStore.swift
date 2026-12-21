@@ -16,16 +16,22 @@ final class HEVCVideoStore {
 
     private let videosDir: () -> URL
     private let seal: Sealer
-    private let onSegmentClosed: (_ startMs: Int64, _ endMs: Int64) -> Void
+    private let onSegmentClosed: (_ stem: String, _ startMs: Int64, _ endMs: Int64) -> Void
     private let naming: HEVCSegmentNaming
 
     init(namespace: String,
          videosDir: @escaping () -> URL = StoragePaths.videosDir,
          seal: @escaping Sealer = HEVCVideoStore.sealWithVaultKey,
-         onSegmentClosed: @escaping (_ startMs: Int64, _ endMs: Int64) -> Void = PosterManager.cleanupSegment) {
+         onSegmentClosed: ((_ startMs: Int64, _ endMs: Int64) -> Void)? = nil) {
         self.videosDir = videosDir
         self.seal = seal
-        self.onSegmentClosed = onSegmentClosed
+        if let onSegmentClosed {
+            self.onSegmentClosed = { _, startMs, endMs in onSegmentClosed(startMs, endMs) }
+        } else {
+            self.onSegmentClosed = { stem, startMs, endMs in
+                PosterManager.cleanupSegment(startMs: startMs, endMs: endMs, segmentStem: stem)
+            }
+        }
         self.naming = HEVCSegmentNaming(segmentMs: Self.segmentDurationMs) { start in
             let base = "seg-\(HEVCVideoStore.segmentName(start))"
             return namespace == "default" ? base : "\(base)-d\(namespace)"
@@ -303,7 +309,7 @@ final class HEVCVideoStore {
             }
         }
         // After a segment is sealed/closed, remove posters for rows in this segment window.
-        onSegmentClosed(c.startMs, c.startMs + segmentMs - 1)
+        onSegmentClosed(c.stem, c.startMs, c.startMs + segmentMs - 1)
     }
 
     /// Seals and writes one in-memory segment, then reads it back to confirm what is on disk.
@@ -333,7 +339,7 @@ final class HEVCVideoStore {
         for segment in pending {
             do {
                 try save(segment)
-                onSegmentClosed(segment.startMs, segment.startMs + segmentMs - 1)
+                onSegmentClosed(segment.stem, segment.startMs, segment.startMs + segmentMs - 1)
             } catch {
                 retainUnsaved(segment)
             }

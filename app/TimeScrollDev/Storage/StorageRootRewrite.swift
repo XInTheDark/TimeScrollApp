@@ -31,23 +31,44 @@ enum StorageRootRewrite {
     return (try? JSONDecoder().decode([Move].self, from: data)) ?? []
   }
 
-  /// Applies pending moves, oldest first, to the open database. Returns false when a move is
-  /// still owed (database not open, or the update failed).
+  /// Applies pending moves, oldest first, to the open database. Returns false when one of them
+  /// is still owed (database not open, or the update failed).
+  ///
+  /// Only moves that lead to the root in use are applied: the last one must end there, and earlier
+  /// ones must end where a later one starts. A move recorded for a transfer that never finished
+  /// (the app was killed while files were being copied) leads nowhere and is left alone: the
+  /// database still lives in the old folder, and repointing every row at a folder the data never
+  /// reached would make all of it unreachable.
   @discardableResult
   static func applyPending(defaults: UserDefaults = .standard,
+                           currentRoot: () -> String = { StoragePaths.currentRoot().path },
                            rewrite: (Move) throws -> Void = applyToDatabaseAndJournals) -> Bool {
-    var moves = pending(defaults: defaults)
-    while let move = moves.first {
+    for move in movesLeading(to: currentRoot(), among: pending(defaults: defaults)) {
       do {
         try rewrite(move)
       } catch {
         fputs("[Storage] path rewrite pending: \(error.localizedDescription)\n", stderr)
         return false
       }
-      moves.removeFirst()
-      save(moves, defaults: defaults)
+      // Dropped as soon as it is applied, so a failure further on doesn't repeat it.
+      discard(oldRoot: move.oldRoot, newRoot: move.newRoot, defaults: defaults)
     }
     return true
+  }
+
+  /// The moves whose chain ends at `root`, oldest first.
+  static func movesLeading(to root: String, among moves: [Move]) -> [Move] {
+    var reached: Set<String> = [normalized(root)]
+    var leading: [Move] = []
+    for move in moves.reversed() where reached.contains(normalized(move.newRoot)) {
+      reached.insert(normalized(move.oldRoot))
+      leading.append(move)
+    }
+    return leading.reversed()
+  }
+
+  private static func normalized(_ path: String) -> String {
+    URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
   }
 
   static func applyToDatabaseAndJournals(_ move: Move) throws {

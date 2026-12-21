@@ -46,6 +46,33 @@ final class TimelapseVideoWriter {
     }
   }
 
+  func appendComposite(imagesByDisplayKey: [String: CGImage],
+                       displays: [DisplayInfo],
+                       timeMs: Int64,
+                       at seconds: Double,
+                       timestamp: TimelapseOptions.Timestamp,
+                       check: () throws -> Void) async throws {
+    while !input.isReadyForMoreMediaData {
+      try check()
+      guard writer.status == .writing else { throw writer.error ?? TimelapseError.encoding }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try check()
+    guard let pool = adaptor.pixelBufferPool else { throw TimelapseError.encoding }
+    var buffer: CVPixelBuffer?
+    guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else { throw TimelapseError.encoding }
+    try TimelapseCompositeRenderer.draw(imagesByDisplayKey: imagesByDisplayKey,
+                                        displays: displays,
+                                        timeMs: timeMs,
+                                        timestamp: timestamp,
+                                        renderer: renderer,
+                                        into: buffer)
+    try check()
+    guard adaptor.append(buffer, withPresentationTime: CMTime(seconds: seconds, preferredTimescale: 60_000)) else {
+      throw writer.error ?? TimelapseError.encoding
+    }
+  }
+
   func finish(at seconds: Double) async throws {
     writer.endSession(atSourceTime: CMTime(seconds: seconds, preferredTimescale: 60_000))
     input.markAsFinished()

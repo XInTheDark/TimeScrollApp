@@ -54,7 +54,9 @@ final class TimelapseImageLoader {
       if let entry = HEVCAssetCache.shared.entry(for: url) {
         reader = try? await TimelapseSegmentReader(entry: entry, context: context, maxPixel: maxPixel)
       }
-      readers[url] = (reader, TimelapseSegmentTime.startMs(for: url) ?? timeMs, access, size, modified)
+      // Every frame in the file is in the same minute, so the first one asked for settles its start.
+      let start = HEVCFrameExtractor.segmentStart(nameStart: TimelapseSegmentTime.startMs(for: url), frameMs: timeMs)
+      readers[url] = (reader, start, access, size, modified)
     }
     recent.removeAll { $0 == url }
     recent.append(url)

@@ -72,6 +72,22 @@ struct TimelineFiltersPopover: View {
                     .padding(.leading, 14)
                 }
             }
+            if model.knownDisplays.count > 1 {
+                let labels = DisplayInfo.labels(for: model.knownDisplays)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Displays:")
+                    ForEach(model.knownDisplays) { display in
+                        Toggle(labels[display.key] ?? display.name, isOn: Binding(
+                            get: { model.selectedDisplayKeys.contains(display.key) },
+                            set: { enabled in
+                                if enabled { model.selectedDisplayKeys.insert(display.key) }
+                                else { model.selectedDisplayKeys.remove(display.key) }
+                            }
+                        ))
+                        .toggleStyle(.checkbox)
+                    }
+                }
+            }
             Divider()
             HStack {
                 Button("Clear Dates") {
@@ -84,6 +100,11 @@ struct TimelineFiltersPopover: View {
                 Button("Clear Media") {
                     model.selectedCaptureKinds.removeAll()
                     model.selectedAudioSourceKinds.removeAll()
+                }
+                if model.knownDisplays.count > 1 {
+                    Button("Clear Displays") {
+                        model.selectedDisplayKeys.removeAll()
+                    }
                 }
                 Spacer()
                 Button("Done") { onDone() }

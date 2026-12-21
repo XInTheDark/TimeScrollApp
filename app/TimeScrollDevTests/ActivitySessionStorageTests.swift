@@ -16,6 +16,7 @@ final class ActivitySessionStorageTests {
     db = handle
     exec("""
     CREATE TABLE ts_snapshot (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at_ms INTEGER NOT NULL, app_bundle_id TEXT, app_name TEXT,
+                              front_app_bundle_id TEXT, front_app_name TEXT,
                               text_ref_id INTEGER, text_store_id INTEGER, capture_kind TEXT NOT NULL DEFAULT 'screen');
     CREATE TABLE ts_text_store (id INTEGER PRIMARY KEY AUTOINCREMENT, sha256 TEXT NOT NULL UNIQUE, codec TEXT NOT NULL,
                                 original_bytes INTEGER NOT NULL, data BLOB NOT NULL);

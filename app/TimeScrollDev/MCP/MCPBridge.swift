@@ -35,6 +35,8 @@ enum MCPBridge {
         var place: Place? = nil
         /// A `timescroll://` link that opens the app at this moment.
         var link: String? = nil
+        /// Display label when the database contains multiple displays.
+        var display: String? = nil
     }
 
     /// A page, file or window title, sent only when the user allows it.
@@ -52,10 +54,10 @@ enum MCPBridge {
         var matches: [Place]? = nil
     }
 
-    static func socketAddress() throws -> sockaddr_un {
+    static func socketAddress(for url: URL = socketURL) throws -> sockaddr_un {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
-        let path = Array(socketURL.path.utf8CString)
+        let path = Array(url.path.utf8CString)
         let capacity = MemoryLayout.size(ofValue: address.sun_path)
         guard path.count <= capacity else {
             throw NSError(domain: "TS.MCPBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "Socket path is too long."])

@@ -40,6 +40,8 @@ extension DB {
             }
             // Time Warp records do not depend on media, so they are purged even when no media expired.
             try? purgeTimeWarpRecords(olderThan: cutoff)
+            // Nor does the log of which displays were connected.
+            Self.pruneDisplayTopology(endedBefore: cutoff, db: db)
             guard !candidates.isEmpty else { return (0, []) }
 
             let expiredIds = "SELECT id FROM ts_snapshot WHERE started_at_ms < \(cutoff)"

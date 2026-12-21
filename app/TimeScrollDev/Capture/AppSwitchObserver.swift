@@ -5,7 +5,7 @@ import AppKit
 final class AppSwitchObserver {
     private var token: NSObjectProtocol?
 
-    init(onSwitch: @escaping () -> Void) {
+    init(onSwitch: @escaping (pid_t?) -> Void) {
         let ownBundleId = Bundle.main.bundleIdentifier
         token = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -15,7 +15,7 @@ final class AppSwitchObserver {
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             if let ownBundleId, app?.bundleIdentifier == ownBundleId { return }
             guard SettingsStore.AppSwitchCaptureMode.current() != .off else { return }
-            onSwitch()
+            onSwitch(app?.processIdentifier)
         }
     }
 

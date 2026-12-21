@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Window titles stand in for apps that report no page or file, such as a chat or notes app.
@@ -10,9 +11,17 @@ enum TimeWarpWindowTitle {
     "com.apple.loginwindow", "com.apple.ScreenSaver.Engine",
   ]
 
-  static func isRecorded(bundleId: String) -> Bool {
+  /// Apps registered to open web pages, read once: a browser the catalogs don't know still puts
+  /// page titles in its window titles, private windows included, so it is left out like the rest.
+  private static let webBrowserBundleIds: Set<String> = {
+    guard let page = URL(string: "https://example.com") else { return [] }
+    return Set(NSWorkspace.shared.urlsForApplications(toOpen: page).compactMap { Bundle(url: $0)?.bundleIdentifier })
+  }()
+
+  static func isRecorded(bundleId: String, webBrowsers: Set<String> = webBrowserBundleIds) -> Bool {
     !skippedBundleIds.contains(bundleId) && TimeWarpBrowserCatalog.browser(forBundleId: bundleId) == nil
       && PrivateBrowsingCatalog.profile(forBundleId: bundleId) == nil
+      && !webBrowsers.contains(bundleId)
   }
 
   /// The title without what changes while the window stays the same (spinners, unread counts,

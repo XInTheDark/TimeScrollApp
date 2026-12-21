@@ -12,11 +12,26 @@ struct StoragePane: View {
     @State private var migrating = false
     @State private var progress = ""
     @State private var pendingBackupFolder: URL?
+    /// A move the app was killed in the middle of; the folder can't be changed until it is settled.
+    @State private var hasUnfinishedMove = StorageMoveRecovery.isBlocking
+
+    private var hasBackupFolder: Bool {
+        !settings.backupFolderPath.isEmpty && settings.backupFolderPath != "Not set"
+    }
     @State private var showCompactionDetails = false
 
     var body: some View {
         Form {
             Section {
+                if hasUnfinishedMove {
+                    StorageUnfinishedMoveNotice {
+                        StorageMoveRecoveryPrompt.shared.present {
+                            hasUnfinishedMove = StorageMoveRecovery.isBlocking
+                            settings.storageFolderPath = StoragePaths.displayPath()
+                        }
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 10) {
                     Text(settings.storageFolderPath)
                         .lineLimit(2)
@@ -29,7 +44,9 @@ struct StoragePane: View {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
                         Button("Change…") { chooseFolder() }
+                            .disabled(hasUnfinishedMove)
                         Button("Reset to Default") { resetToDefault() }
+                            .disabled(hasUnfinishedMove)
                     }
                 }
 
@@ -57,11 +74,13 @@ struct StoragePane: View {
                                 guard path != "Not set" else { return }
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                             }
+                            .disabled(!hasBackupFolder)
                             Button("Choose…") { chooseBackupFolder() }
                             Button("Clear") {
                                 StoragePaths.clearBackupFolder()
                                 settings.backupFolderPath = StoragePaths.backupDisplayPath()
                             }
+                            .disabled(!hasBackupFolder)
                         }
                     }
                 }

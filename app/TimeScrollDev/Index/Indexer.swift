@@ -34,7 +34,7 @@ final class Indexer {
     }
 
     @discardableResult
-    func insertStub(startedAtMs: Int64, savedURL: URL, extra: SnapshotExtraMeta, appBundleId: String?, appName: String?, thumbPath: String? = nil, textRefId: Int64? = nil) throws -> Int64 {
+    func insertStub(startedAtMs: Int64, savedURL: URL, extra: SnapshotExtraMeta, appBundleId: String?, appName: String?, thumbPath: String? = nil, textRefId: Int64? = nil, displayKey: String? = nil, frontAppBundleId: String? = nil, frontAppName: String? = nil) throws -> Int64 {
         try DB.shared.insertSnapshot(
             startedAtMs: startedAtMs,
             path: savedURL.path,
@@ -48,7 +48,10 @@ final class Indexer {
             format: extra.format,
             hash64: extra.hash64,
             thumbPath: thumbPath,
-            textRefId: textRefId
+            textRefId: textRefId,
+            displayKey: displayKey,
+            frontAppBundleId: frontAppBundleId,
+            frontAppName: frontAppName
         )
     }
 

@@ -9,6 +9,18 @@ struct TimelapseExportView: View {
       Form {
         LabeledContent("From") { ExportDatePicker(date: $model.options.start).accessibilityLabel("Start date and time") }
         LabeledContent("To") { ExportDatePicker(date: $model.options.end).accessibilityLabel("End date and time") }
+        if model.availableDisplays.count > 1 {
+          let labels = DisplayInfo.labels(for: model.availableDisplays.map(\.display))
+          Picker("Display", selection: $model.options.displaySelection) {
+            ForEach(model.availableDisplays, id: \.display.key) { item in
+              Text(labels[item.display.key] ?? item.display.name)
+                .tag(TimelapseOptions.DisplaySelection.single(item.display.key))
+            }
+            Divider()
+            Text("All displays (side by side)")
+              .tag(TimelapseOptions.DisplaySelection.sideBySide)
+          }
+        }
         Picker("Resolution", selection: $model.options.quality) {
           ForEach(TimelapseOptions.Quality.allCases) { Text($0.rawValue).tag($0) }
         }
@@ -55,5 +67,8 @@ struct TimelapseExportView: View {
     }
     .padding(24)
     .frame(minWidth: 440, idealWidth: 480)
+    .task(id: "\(model.options.startMs)-\(model.options.endMs)") {
+      model.refreshDisplays()
+    }
   }
 }

@@ -42,7 +42,7 @@ final class MCPServer {
     private static let tools: [Tool] = [
         Tool(name: MCPSearchTool.name, title: MCPSearchTool.title, description: MCPSearchTool.description,
              inputSchema: MCPSearchTool.inputSchema) { arguments in
-            let request = MCPSearchTool.request(from: arguments)
+            let request = try MCPSearchTool.request(from: arguments)
             return MCPSearchTool.content(for: try MCPBridgeClient.search(request), includeImages: request.includeImages)
         },
         Tool(name: MCPScreenAtTool.name, title: MCPScreenAtTool.title, description: MCPScreenAtTool.description,

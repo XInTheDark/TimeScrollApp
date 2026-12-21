@@ -21,7 +21,10 @@ extension TimelineBarNSView {
     }
 
     func drawSegments(model m: TimelineModel, in rect: NSRect) {
-        let trackLayout = TimelineTrackLayout(in: rect, visibleCaptureKinds: visibleCaptureKinds, showsSessions: showsSessions)
+        let trackLayout = TimelineTrackLayout(in: rect,
+                                              visibleCaptureKinds: visibleCaptureKinds,
+                                              showsSessions: showsSessions,
+                                              screenLaneCount: activeDisplayLaneCount)
         if let audioRect = trackLayout.audioRect, visibleCaptureKinds.contains(.audio) {
             TimelineAudioLaneRenderer.draw(spans: audioSpans, in: audioRect,
                                            x: { self.timelineX(for: $0) },
@@ -31,7 +34,26 @@ extension TimelineBarNSView {
         }
 
         guard visibleCaptureKinds.contains(.screen), let row = trackLayout.screenRect else { return }
+        if m.isAllDisplaysMode && m.displayLanes.count > 1 {
+            let lanes = screenLaneBlocks(model: m)
+            let laneRects = TimelineDisplayLanePlanner.laneRects(in: row, laneCount: lanes.count)
+            for (lane, laneRect) in zip(lanes, laneRects) {
+                let bgRect = NSRect(x: visibleRect.minX, y: laneRect.minY, width: visibleRect.width, height: laneRect.height)
+                if needsToDraw(bgRect) {
+                    let bgRadius = min(4, laneRect.height / 2)
+                    NSColor.quaternaryLabelColor.withAlphaComponent(0.08).setFill()
+                    NSBezierPath(roundedRect: bgRect, xRadius: bgRadius, yRadius: bgRadius).fill()
+                }
+                drawScreenBlocks(lane.blocks, in: laneRect, maxCornerRadius: min(4, laneRect.height / 2))
+            }
+            return
+        }
+
         let blocks = screenBlocks(model: m)
+        drawScreenBlocks(blocks, in: row, maxCornerRadius: 6)
+    }
+
+    private func drawScreenBlocks(_ blocks: [TimelineScreenBlock], in row: NSRect, maxCornerRadius: CGFloat) {
         var index = TimelineScreenBlockPlanner.firstIndex(endingAtOrAfter: visibleRect.minX - 1, in: blocks)
         while index < blocks.count, blocks[index].x0 <= visibleRect.maxX + 1 {
             let block = blocks[index]
@@ -39,7 +61,7 @@ extension TimelineBarNSView {
             let w = block.width
             let r = NSRect(x: block.x0, y: row.minY, width: w, height: row.height)
             guard needsToDraw(r.insetBy(dx: -1, dy: -1)) else { continue }
-            let radius = min(6, w / 2)
+            let radius = min(maxCornerRadius, w / 2)
             let segmentPath = NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius)
             AppColor.color(for: block.appBundleId).setFill()
             segmentPath.fill()
@@ -49,7 +71,7 @@ extension TimelineBarNSView {
                 segmentPath.stroke()
             }
 
-            guard w >= 18, let bundleId = block.appBundleId else {
+            guard row.height >= 16, w >= 18, let bundleId = block.appBundleId else {
                 continue
             }
 
@@ -66,8 +88,8 @@ extension TimelineBarNSView {
                 continue
             }
 
-            let iconSize = min(row.height - 6, 14)
-            guard iconSize > 0 else { continue }
+            let iconSize = min(row.height - 4, 14)
+            guard iconSize >= 10 else { continue }
             let iconX = min(r.maxX - iconSize - 3, r.minX + 4)
             guard iconX >= r.minX + 2 else { continue }
 
@@ -90,9 +112,32 @@ extension TimelineBarNSView {
         }
     }
 
+    /// Cached per-display block plans for stacked `All` mode lanes.
+    func screenLaneBlocks(model m: TimelineModel) -> [ScreenLaneBlocks] {
+        let key = ScreenBlockCacheKey(revision: layoutRevision,
+                                      segmentsRevision: m.segmentsRevision,
+                                      segmentCount: m.displayLanes.count,
+                                      msPerPoint: layout.msPerPoint,
+                                      isCompressed: layout.isCompressed)
+        if let cached = screenLaneBlocksCache, cached.key == key { return cached.lanes }
+        let planned = m.displayLanes.map { lane in
+            let spans = lane.segments.map {
+                TimelineScreenBlockPlanner.Span(x0: self.timelineX(for: $0.startMs),
+                                                x1: self.timelineX(for: $0.endMs),
+                                                appBundleId: $0.appBundleId)
+            }
+            let blocks = TimelineScreenBlockPlanner.plan(spans: spans, fillsGaps: layout.isCompressed)
+            return ScreenLaneBlocks(displayKey: lane.display.key, label: lane.label, blocks: blocks)
+        }
+        screenLaneBlocksCache = (key, planned)
+        return planned
+    }
+
     /// Planning walks every screen segment, so it is cached until the segments or the layout change.
     func screenBlocks(model m: TimelineModel) -> [TimelineScreenBlock] {
-        let key = ScreenBlockCacheKey(revision: layoutRevision, segmentCount: m.segments.count,
+        let key = ScreenBlockCacheKey(revision: layoutRevision,
+                                      segmentsRevision: m.segmentsRevision,
+                                      segmentCount: m.segments.count,
                                       msPerPoint: layout.msPerPoint, isCompressed: layout.isCompressed)
         if let cached = screenBlockCache, cached.key == key { return cached.blocks }
         let spans = m.segments.lazy.filter { $0.captureKind == .screen }.map {

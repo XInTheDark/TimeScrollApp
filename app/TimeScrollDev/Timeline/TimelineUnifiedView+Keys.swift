@@ -43,11 +43,24 @@ extension TimelineUnifiedView {
             }
             // The results cover the timeline, whose keys would move or delete things unseen.
             if showingResults { return event }
+            if event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+               model.activeDisplayFrames.count > 1,
+               let chars = event.charactersIgnoringModifiers, chars.count == 1 {
+                if chars == "0" {
+                    model.toggleAllDisplaysMode()
+                    return nil
+                }
+                if let digit = Int(chars), (1...9).contains(digit),
+                   digit <= model.activeDisplayFrames.count {
+                    model.selectDisplay(shortcutNumber: digit)
+                    return nil
+                }
+            }
             switch event.keyCode {
             case 123: // left
-                if model.selectedIndex + 1 < model.metas.count { model.prev(); return nil }
+                if model.canStepOlder { model.prev(); return nil }
             case 124: // right
-                if model.selectedIndex - 1 >= 0 { model.next(); return nil }
+                if model.canStepNewer { model.next(); return nil }
             case 51, 117: // delete, forward delete
                 if let sel = model.selected {
                     ConfirmationAlert.askToDeleteSnapshot(on: window) { model.deleteSnapshot(id: sel.id) }

@@ -31,7 +31,9 @@ struct TimeWarpPointDetailView: View {
     .onChange(of: point.id) { _, _ in name = point.name }
     .onChange(of: isNaming) { _, focused in if !focused { model.rename(point, to: name) } }
     .sheet(isPresented: $isRestoring) {
-      TimeWarpRestoreSheet(windows: model.restoreWindows, displays: model.workspace?.displays ?? [],
+      // On the displays connected now, which is where the windows will go.
+      TimeWarpRestoreSheet(layout: TimeWarpRestoreLayout(windows: model.restoreWindows, displays: TimeWarpDisplay.current(),
+                                                         usable: TimeWarpUsableFrames.current()),
                            onCancel: { isRestoring = false },
                            onRestore: {
                              isRestoring = false

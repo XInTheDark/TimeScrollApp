@@ -4,7 +4,16 @@ import Foundation
 /// from the app's own (already unlocked) database, so the helper never needs vault keys.
 final class MCPBridgeServer {
     static let shared = MCPBridgeServer()
-    private init() {}
+
+    private let socketFile: MCPBridgeSocketFile
+    /// The socket file this process bound, so it never removes or mistakes another process's.
+    private var boundIdentity: MCPBridgeSocketFile.Identity?
+
+    init(socketURL: URL = MCPBridge.socketURL) {
+        socketFile = MCPBridgeSocketFile(url: socketURL)
+    }
+
+    var isListening: Bool { listenFD >= 0 }
 
     /// Requests can be heavy (AI ranking, image encoding, a first activity summary); cap how many run at once so a burst of
     /// connections queues in the listen backlog instead of exhausting threads and memory.
@@ -13,8 +22,14 @@ final class MCPBridgeServer {
     private let workQueue = DispatchQueue(label: "TimeScroll.MCPBridge", qos: .userInitiated, attributes: .concurrent)
     private var listenFD: Int32 = -1
 
+    /// Writing to a client that has hung up raises SIGPIPE, which ends the process unless it is
+    /// ignored. `SO_NOSIGPIPE` on the connection is not enough: it cannot be set once the client
+    /// is gone, which is exactly when it is needed. The write then fails with EPIPE instead.
+    private static let ignoresBrokenPipes: Void = { signal(SIGPIPE, SIG_IGN) }()
+
     func start() {
         guard listenFD < 0 else { return }
+        Self.ignoresBrokenPipes
         do {
             listenFD = try makeListeningSocket()
         } catch {
@@ -46,14 +61,39 @@ final class MCPBridgeServer {
         guard listenFD >= 0 else { return }
         close(listenFD)
         listenFD = -1
-        unlink(MCPBridge.socketURL.path)
+        // Another TimeScroll may have taken the path since; its socket is not this one's to remove.
+        if ownsSocketFile { socketFile.remove() }
+        boundIdentity = nil
+    }
+
+    /// Listens again when this process's socket is no longer the one at the path: the file was
+    /// removed, or a second TimeScroll took the path and has since quit. Called when the helper
+    /// asks the app to open because nobody answered.
+    func ensureListening() {
+        if listenFD >= 0 {
+            if ownsSocketFile { return }
+            close(listenFD)
+            listenFD = -1
+            boundIdentity = nil
+        }
+        start()
+    }
+
+    private var ownsSocketFile: Bool {
+        boundIdentity != nil && socketFile.identity == boundIdentity
     }
 
     private func makeListeningSocket() throws -> Int32 {
-        let url = MCPBridge.socketURL
+        let url = socketFile.url
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        unlink(url.path)
-        var address = try MCPBridge.socketAddress()
+        // A second TimeScroll for this user (another copy, or a development build) must not take
+        // the path from the one already answering: that one would stay cut off after this one quits.
+        guard !socketFile.hasLiveListener else {
+            throw NSError(domain: "TS.MCPBridge", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Another TimeScroll is already answering MCP requests."])
+        }
+        socketFile.remove()
+        var address = try MCPBridge.socketAddress(for: url)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         let bound = withUnsafePointer(to: &address) {
@@ -64,6 +104,7 @@ final class MCPBridgeServer {
             close(fd)
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
+        boundIdentity = socketFile.identity
         return fd
     }
 

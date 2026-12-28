@@ -12,6 +12,7 @@ struct MCPBridgeDispatcher {
     var search: (MCPBridge.SearchRequest) -> MCPBridge.SearchResponse
     var screenAt: (MCPBridge.ScreenAtRequest) -> MCPBridge.ScreenAtReply
     var activity: (MCPBridge.ActivityRequest) -> MCPBridge.ActivityReply
+    var summaries: (MCPBridge.SummariesRequest) -> MCPBridge.SummariesReply
 
     /// The reply to one message, encoded. A message without a kind is a search, which is how
     /// helpers have always sent one.
@@ -27,6 +28,8 @@ struct MCPBridgeDispatcher {
                 return try JSONEncoder().encode(screenAt(try payload(of: message)))
             case MCPBridge.Kind.activity:
                 return try JSONEncoder().encode(activity(try payload(of: message)))
+            case MCPBridge.Kind.summaries:
+                return try JSONEncoder().encode(summaries(try payload(of: message)))
             default:
                 return Self.failure(Self.unknownKindMessage, kind: kind)
             }

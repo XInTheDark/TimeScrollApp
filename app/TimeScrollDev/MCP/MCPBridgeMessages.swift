@@ -14,6 +14,7 @@ extension MCPBridge {
     enum Kind {
         static let screenAt = "screen_at"
         static let activity = "activity"
+        static let summaries = "summaries"
     }
 
     struct Envelope<Payload: Codable>: Codable {

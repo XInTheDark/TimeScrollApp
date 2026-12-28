@@ -17,7 +17,6 @@ enum MCPActivityTool {
 
     static let maxRangeDays = 31
     static let defaultMaxApps = 10
-    private static let dayMs: Int64 = 86_400_000
 
     static let inputSchema: [String: Any] = [
         "type": "object",
@@ -33,19 +32,8 @@ enum MCPActivityTool {
     ]
 
     static func request(from arguments: [String: Any]) throws -> MCPBridge.ActivityRequest {
-        guard let fromText = arguments["from"] as? String, let fromMs = MCPDateParser.dateMs(fromText, endOfDay: false) else {
-            throw MCPToolError("`from` must be an ISO 8601 date-time or a yyyy-MM-dd date.")
-        }
-        guard let toText = arguments["to"] as? String, let lastMs = MCPDateParser.dateMs(toText, endOfDay: true) else {
-            throw MCPToolError("`to` must be an ISO 8601 date-time or a yyyy-MM-dd date.")
-        }
-        // A plain date ends on that day's last millisecond; the range itself ends just after it.
-        let toMs = MCPDateParser.momentMs(toText) == nil ? lastMs + 1 : lastMs
-        guard toMs > fromMs else { throw MCPToolError("`to` must be later than `from`.") }
-        guard toMs - fromMs <= Int64(maxRangeDays) * dayMs + 3_600_000 else {
-            throw MCPToolError("The range is longer than \(maxRangeDays) days. Ask for a shorter range.")
-        }
-        return MCPBridge.ActivityRequest(fromMs: fromMs, toMs: toMs,
+        let range = try MCPDateRange(from: arguments, maxDays: maxRangeDays)
+        return MCPBridge.ActivityRequest(fromMs: range.fromMs, toMs: range.toMs,
                                          maxApps: max(1, min(25, (arguments["max_apps"] as? Int) ?? defaultMaxApps)),
                                          includeSessions: (arguments["include_sessions"] as? Bool) ?? true,
                                          includePagesAndFiles: (arguments["include_pages_and_files"] as? Bool) ?? true)

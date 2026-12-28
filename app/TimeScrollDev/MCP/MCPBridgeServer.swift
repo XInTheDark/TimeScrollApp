@@ -129,5 +129,6 @@ final class MCPBridgeServer {
         isVaultLocked: { UserDefaults.standard.bool(forKey: "settings.vaultEnabled") && !VaultKeys.shared.isUnlocked },
         search: MCPSearchHandler.reply(to:),
         screenAt: MCPScreenAtHandler.liveReply(to:),
-        activity: MCPActivityHandler.liveReply(to:))
+        activity: MCPActivityHandler.liveReply(to:),
+        summaries: MCPSummariesHandler.liveReply(to:))
 }

@@ -56,6 +56,12 @@ final class MCPServer {
             let request = try MCPActivityTool.request(from: arguments)
             let reply: MCPBridge.ActivityReply = try MCPBridgeClient.send(kind: MCPBridge.Kind.activity, request)
             return MCPActivityTool.content(for: reply)
+        },
+        Tool(name: MCPSummariesTool.name, title: MCPSummariesTool.title, description: MCPSummariesTool.description,
+             inputSchema: MCPSummariesTool.inputSchema) { arguments in
+            let request = try MCPSummariesTool.request(from: arguments)
+            let reply: MCPBridge.SummariesReply = try MCPBridgeClient.send(kind: MCPBridge.Kind.summaries, request)
+            return MCPSummariesTool.content(for: reply)
         }
     ]
 

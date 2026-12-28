@@ -11,13 +11,14 @@ struct MCPToolTests {
 
   // MARK: Definitions
 
-  @Test func threeToolsWithDistinctNamesAndDeclaredRequiredArguments() throws {
+  @Test func fourToolsWithDistinctNamesAndDeclaredRequiredArguments() throws {
     let tools: [(name: String, schema: [String: Any])] = [
       (MCPSearchTool.name, MCPSearchTool.inputSchema),
       (MCPScreenAtTool.name, MCPScreenAtTool.inputSchema),
-      (MCPActivityTool.name, MCPActivityTool.inputSchema)
+      (MCPActivityTool.name, MCPActivityTool.inputSchema),
+      (MCPSummariesTool.name, MCPSummariesTool.inputSchema)
     ]
-    #expect(Set(tools.map(\.name)) == ["search_timescroll", "get_screen_at", "get_activity"])
+    #expect(Set(tools.map(\.name)) == ["search_timescroll", "get_screen_at", "get_activity", "get_summaries"])
     for tool in tools {
       #expect(tool.schema["type"] as? String == "object")
       let properties = try #require(tool.schema["properties"] as? [String: Any])

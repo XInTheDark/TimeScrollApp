@@ -208,12 +208,15 @@
 				MCP/MCPBridge.swift,
 				MCP/MCPBridgeClient.swift,
 				MCP/MCPBridgeMessages.swift,
+				MCP/MCPBridgeSummaryMessages.swift,
 				MCP/MCPMain.swift,
 				MCP/MCPServer.swift,
 				MCP/Tools/MCPActivityTool.swift,
 				MCP/Tools/MCPDateParser.swift,
+				MCP/Tools/MCPDateRange.swift,
 				MCP/Tools/MCPScreenAtTool.swift,
 				MCP/Tools/MCPSearchTool.swift,
+				MCP/Tools/MCPSummariesTool.swift,
 				MCP/Tools/MCPToolSupport.swift,
 			);
 			target = C4C56C2C2EAB6AE50073342F /* timescroll-mcp */;

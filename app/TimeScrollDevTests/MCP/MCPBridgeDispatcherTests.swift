@@ -8,6 +8,7 @@ struct MCPBridgeDispatcherTests {
     var searches: [MCPBridge.SearchRequest] = []
     var screens: [MCPBridge.ScreenAtRequest] = []
     var activities: [MCPBridge.ActivityRequest] = []
+    var summaries: [MCPBridge.SummariesRequest] = []
   }
 
   private func dispatcher(_ calls: Calls, enabled: Bool = true, locked: Bool = false) -> MCPBridgeDispatcher {
@@ -16,13 +17,15 @@ struct MCPBridgeDispatcherTests {
       isVaultLocked: { locked },
       search: { calls.searches.append($0); return .init(rows: [], error: nil) },
       screenAt: { calls.screens.append($0); return .init(requestedTime: "r") },
-      activity: { calls.activities.append($0); return .init(from: "f", to: "t") })
+      activity: { calls.activities.append($0); return .init(from: "f", to: "t") },
+      summaries: { calls.summaries.append($0); return .init(summaries: []) })
   }
 
   private let search = MCPBridge.SearchRequest(query: "vault", maxResults: 5, includeImages: false, startMs: nil, endMs: nil,
                                                textOnly: true, apps: nil, imageMaxPixel: nil)
   private let screen = MCPBridge.ScreenAtRequest(timeMs: 42, toleranceSeconds: 300, includeImage: false, imageMaxPixel: nil)
   private let activity = MCPBridge.ActivityRequest(fromMs: 1, toMs: 2, maxApps: 10, includeSessions: true, includePagesAndFiles: true)
+  private let summaries = MCPBridge.SummariesRequest(fromMs: 1, toMs: 2, period: .week)
 
   private func encode<T: Encodable>(_ value: T) throws -> Data { try JSONEncoder().encode(value) }
   private func error(_ data: Data) throws -> MCPBridge.ErrorReply { try JSONDecoder().decode(MCPBridge.ErrorReply.self, from: data) }
@@ -30,7 +33,8 @@ struct MCPBridgeDispatcherTests {
   private func messages() throws -> [(kind: String?, data: Data)] {
     [(nil, try encode(search)),
      (MCPBridge.Kind.screenAt, try encode(MCPBridge.Envelope(kind: MCPBridge.Kind.screenAt, payload: screen))),
-     (MCPBridge.Kind.activity, try encode(MCPBridge.Envelope(kind: MCPBridge.Kind.activity, payload: activity)))]
+     (MCPBridge.Kind.activity, try encode(MCPBridge.Envelope(kind: MCPBridge.Kind.activity, payload: activity))),
+     (MCPBridge.Kind.summaries, try encode(MCPBridge.Envelope(kind: MCPBridge.Kind.summaries, payload: summaries)))]
   }
 
   @Test func aMessageWithoutAKindIsASearch() throws {
@@ -49,6 +53,8 @@ struct MCPBridgeDispatcherTests {
     let subject = dispatcher(calls)
     let screenReply = try JSONDecoder().decode(MCPBridge.ScreenAtReply.self, from: subject.reply(to: try messages()[1].data))
     let activityReply = try JSONDecoder().decode(MCPBridge.ActivityReply.self, from: subject.reply(to: try messages()[2].data))
+    let summariesReply = try JSONDecoder().decode(MCPBridge.SummariesReply.self, from: subject.reply(to: try messages()[3].data))
+    #expect(calls.summaries == [summaries] && summariesReply.kind == MCPBridge.Kind.summaries)
     #expect(calls.screens == [screen] && calls.activities == [activity] && calls.searches.isEmpty)
     #expect(screenReply.kind == MCPBridge.Kind.screenAt && screenReply.requestedTime == "r")
     #expect(activityReply.kind == MCPBridge.Kind.activity && activityReply.from == "f")
@@ -59,7 +65,7 @@ struct MCPBridgeDispatcherTests {
     let reply = try error(dispatcher(calls).reply(to: Data(#"{"kind":"delete_everything","payload":{}}"#.utf8)))
     #expect(reply.kind == "delete_everything")
     #expect(reply.error == MCPBridgeDispatcher.unknownKindMessage)
-    #expect(calls.searches.isEmpty && calls.screens.isEmpty && calls.activities.isEmpty)
+    #expect(calls.searches.isEmpty && calls.screens.isEmpty && calls.activities.isEmpty && calls.summaries.isEmpty)
   }
 
   @Test func withMCPOffEveryKindIsRefused() throws {
@@ -69,7 +75,7 @@ struct MCPBridgeDispatcherTests {
       #expect(reply.error == MCPBridgeDispatcher.turnedOffMessage)
       #expect(reply.kind == message.kind)
     }
-    #expect(calls.searches.isEmpty && calls.screens.isEmpty && calls.activities.isEmpty)
+    #expect(calls.searches.isEmpty && calls.screens.isEmpty && calls.activities.isEmpty && calls.summaries.isEmpty)
   }
 
   @Test func withTheVaultLockedEveryKindIsRefused() throws {
@@ -79,7 +85,7 @@ struct MCPBridgeDispatcherTests {
       #expect(reply.error == MCPBridgeDispatcher.lockedMessage)
       #expect(reply.kind == message.kind)
     }
-    #expect(calls.searches.isEmpty && calls.screens.isEmpty && calls.activities.isEmpty)
+    #expect(calls.searches.isEmpty && calls.screens.isEmpty && calls.activities.isEmpty && calls.summaries.isEmpty)
   }
 
   @Test func aMalformedMessageIsAnErrorNotACrash() throws {
